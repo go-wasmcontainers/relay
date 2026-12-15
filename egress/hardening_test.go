@@ -230,6 +230,69 @@ func TestIsHelloRetryRequest(t *testing.T) {
 	}
 }
 
+// splitRecords re-frames the handshake payload of one record as several
+// handshake records, cutting after each offset (RFC 8446 5.1).
+func splitRecords(rec []byte, cuts ...int) []byte {
+	pay := rec[5:]
+	var out []byte
+	prev := 0
+	for _, c := range append(cuts, len(pay)) {
+		frag := pay[prev:c]
+		out = append(out, 0x16, 3, 3, byte(len(frag)>>8), byte(len(frag)))
+		out = append(out, frag...)
+		prev = c
+	}
+	return out
+}
+
+// A HelloRetryRequest split across records is still one (#23): whatever the
+// cuts, every prefix either decides what the whole stream is or decides nothing.
+func TestIsHelloRetryRequestAcrossSplitRecords(t *testing.T) {
+	ordinary := helloRetry()
+	ordinary[20] ^= 1
+	for _, tc := range []struct {
+		name string
+		rec  []byte
+		hrr  bool
+	}{{"hrr", helloRetry(), true}, {"serverhello", ordinary, false}} {
+		plen := len(tc.rec) - 5
+		for c1 := 1; c1 < plen; c1++ {
+			for _, cuts := range [][]int{{c1}, {c1, c1 + 1}, {1, c1}} {
+				if cuts[len(cuts)-1] >= plen || (len(cuts) == 2 && cuts[0] >= cuts[1]) {
+					continue
+				}
+				stream := splitRecords(tc.rec, cuts...)
+				got, decided := IsHelloRetryRequest(stream)
+				if got != tc.hrr || !decided {
+					t.Fatalf("%s cut at %v: %v %v", tc.name, cuts, got, decided)
+				}
+				for n := 0; n < len(stream); n++ {
+					if g, d := IsHelloRetryRequest(stream[:n]); d && g != tc.hrr {
+						t.Fatalf("%s cut at %v, %d bytes decided %v, want %v", tc.name, cuts, n, g, tc.hrr)
+					}
+				}
+			}
+		}
+	}
+	// A split that leaves the first record short still waits for the rest.
+	if _, d := IsHelloRetryRequest(splitRecords(helloRetry(), 3)[:9]); d {
+		t.Error("9 bytes of a split hello decide nothing")
+	}
+	// Against RFC 8446 5.1: a zero-length handshake fragment, or another record
+	// type between two fragments, is refused.
+	plain := helloRetry()
+	plain[20] ^= 1
+	zero := append([]byte{0x16, 3, 3, 0, 0}, plain...)
+	if g, d := IsHelloRetryRequest(zero); !g || !d {
+		t.Errorf("zero-length fragment: %v %v", g, d)
+	}
+	first := splitRecords(helloRetry(), 5)
+	mixed := append(append([]byte{}, first[:10]...), 0x17, 3, 3, 0, 1, 0)
+	if g, d := IsHelloRetryRequest(mixed); !g || !d {
+		t.Errorf("interleaved record: %v %v", g, d)
+	}
+}
+
 // Addresses outside both IANA registries that alias private space.
 func TestIPv6AliasesOfPrivateSpaceAreRefused(t *testing.T) {
 	for _, s := range []string{"::127.0.0.1", "::10.0.0.1", "::a9fe:a9fe", "fec0::1", "feff:ffff::1", "::2", "::ffff:0:0", "::"} {
