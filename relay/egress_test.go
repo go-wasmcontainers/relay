@@ -655,6 +655,37 @@ func TestEgressLimitLookups(t *testing.T) {
 	}
 }
 
+// A refused name spends the lookup token first (#21): a flood of names that
+// are not allowlisted is cut by the bucket, and writes a bounded number of
+// flow events, not one per frame.
+func TestEgressRefusedLookupsSpendTheTokenAndBoundTheLog(t *testing.T) {
+	x := newEgEnv(t, relay.EgressLimits{LookupsPerSecond: 1})
+	_, ep := x.person("ann")
+	const n = 500
+	for i := 0; i < n; i++ {
+		resolve(t, ep, "nope.example.net")
+	}
+	// The one token went to a refused name: an allowed name gets nothing.
+	if got := resolve(t, ep, "api.example.org"); len(got) != 0 {
+		t.Fatalf("the refused lookups did not spend the token: %v", got)
+	}
+	var events int
+	wctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_ = x.r.WatchFlows(wctx, x.class.Id, "", true, 10000, func(ev *v1.FlowEvent) error {
+		if strings.Contains(ev.Reason, "egress lookup") {
+			events++
+		}
+		return nil
+	})
+	if events == 0 || events > 10 {
+		t.Fatalf("%d lookup flow events for %d refused lookups, want a handful", events, n)
+	}
+	if got := x.state().Counters.DeniedLimit; got < n-10 {
+		t.Fatalf("limit counter %d: the limited lookups must still be counted", got)
+	}
+}
+
 func TestEgressLimitPerDestination(t *testing.T) {
 	x := newEgEnv(t, relay.EgressLimits{StreamsPerDestination: 1})
 	_, a := x.person("ann")
