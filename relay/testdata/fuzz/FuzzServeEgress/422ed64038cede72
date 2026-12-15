@@ -1,0 +1,5 @@
+go test fuzz v1
+string("R00000000\x00000DD0D0DDD000DDDDDDvDDDDDEDDDDDDn˃J\nbDDDDDDDD0000000ӄ000000")
+string("4")
+uint32(672)
+[]byte("R")

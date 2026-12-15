@@ -1,0 +1,5 @@
+go test fuzz v1
+string("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+string("\xa7@\xea#5\xba0")
+uint32(362)
+[]byte("0")

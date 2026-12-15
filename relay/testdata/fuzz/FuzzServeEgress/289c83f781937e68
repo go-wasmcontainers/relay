@@ -1,0 +1,5 @@
+go test fuzz v1
+string("\xe8\xe80")
+string("0")
+uint32(2)
+[]byte("0")

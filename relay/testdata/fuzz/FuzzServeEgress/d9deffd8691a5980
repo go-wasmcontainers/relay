@@ -1,0 +1,5 @@
+go test fuzz v1
+string("\x01")
+string("::%\x05\xf82\x01")
+uint32(75)
+[]byte("0")

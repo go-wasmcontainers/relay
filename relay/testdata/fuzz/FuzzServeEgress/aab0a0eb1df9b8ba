@@ -1,0 +1,5 @@
+go test fuzz v1
+string("evy*am\x00\x02\x00\x00o")
+string("93.2&#1Y1C")
+uint32(392)
+[]byte(")\n")

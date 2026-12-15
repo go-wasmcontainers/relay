@@ -1,0 +1,5 @@
+go test fuzz v1
+string("00A40")
+string("0")
+uint32(7)
+[]byte("5A\xe4\x82*\xff+\xcb,")

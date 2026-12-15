@@ -1,0 +1,5 @@
+go test fuzz v1
+string("0")
+string("::ffff:0:70")
+uint32(0)
+[]byte("0")

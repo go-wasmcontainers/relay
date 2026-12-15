@@ -1,0 +1,5 @@
+go test fuzz v1
+string("8")
+string("::ffff:127.9.0.8")
+uint32(7)
+[]byte("B81Y")

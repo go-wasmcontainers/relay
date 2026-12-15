@@ -1,0 +1,5 @@
+go test fuzz v1
+string("\xce")
+string("::%\xcb")
+uint32(180)
+[]byte("0")

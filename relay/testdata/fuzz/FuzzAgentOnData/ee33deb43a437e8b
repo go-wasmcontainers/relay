@@ -1,0 +1,3 @@
+go test fuzz v1
+[]byte("1\x00 ^\xca\xeab\x99\xc5w\xa7.\xe2\xcbC\x19")
+byte('\x00')
