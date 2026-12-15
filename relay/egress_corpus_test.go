@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -35,21 +36,44 @@ func TestFuzzServeEgressCorpus(t *testing.T) {
 		"link-local":         {"api.example.org", "169.254.169.254", 443, hello},
 		"garbage-everything": {"\xff\x00", "not-an-ip", 70000, []byte{}},
 	}
+	body := func(name string) string {
+		s := seeds[name]
+		return "go test fuzz v1\nstring(" + strconv.Quote(s.name) + ")\nstring(" + strconv.Quote(s.dst) +
+			")\nuint32(" + strconv.FormatUint(uint64(s.port), 10) + ")\n[]byte(" + strconv.Quote(string(s.payload)) + ")\n"
+	}
 	if *updateEgressCorpus {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for name, s := range seeds {
-			body := "go test fuzz v1\nstring(" + strconv.Quote(s.name) + ")\nstring(" + strconv.Quote(s.dst) +
-				")\nuint32(" + strconv.FormatUint(uint64(s.port), 10) + ")\n[]byte(" + strconv.Quote(string(s.payload)) + ")\n"
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+		for name := range seeds {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body(name)), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
+	// Only the generated files are compared; the fuzzer's own finds live beside
+	// them under their hash names and are left alone. A real crypto/tls client
+	// draws its key shares outside Config.Rand, so a seed built from one cannot
+	// be reproduced byte for byte: it is compared by the length of its payload
+	// (the hello's shape is fixed), every other seed exactly.
+	live := map[string]bool{
+		"hello-pinned": true, "hello-wrong-name": true, "hello-other-host": true,
+		"hello-wrong-port": true, "hello-truncated": true, "private-address": true, "link-local": true,
+	}
 	for name := range seeds {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		switch {
+		case err != nil:
 			t.Errorf("corpus file missing (run with -update-egress-corpus): %v", err)
+		case live[name]:
+			lines := strings.Split(string(got), "\n")
+			p, uerr := strconv.Unquote(strings.TrimSuffix(strings.TrimPrefix(lines[4], "[]byte("), ")"))
+			if uerr != nil || len(p) != len(seeds[name].payload) || lines[1] != "string("+strconv.Quote(seeds[name].name)+")" ||
+				lines[2] != "string("+strconv.Quote(seeds[name].dst)+")" || lines[3] != "uint32("+strconv.FormatUint(uint64(seeds[name].port), 10)+")" {
+				t.Errorf("corpus file %s differs from its generator (run with -update-egress-corpus)", name)
+			}
+		case string(got) != body(name):
+			t.Errorf("corpus file %s differs from its generator (run with -update-egress-corpus)", name)
 		}
 	}
 }

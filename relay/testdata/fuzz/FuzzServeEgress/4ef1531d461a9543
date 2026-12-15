@@ -1,0 +1,5 @@
+go test fuzz v1
+string("evil.examploe.rg")
+string("93.184.216.99")
+uint32(443)
+[]byte("GET / HTTP/1.1\r\n\r\n")

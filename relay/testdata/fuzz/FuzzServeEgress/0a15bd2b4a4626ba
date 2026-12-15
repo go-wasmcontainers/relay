@@ -1,0 +1,5 @@
+go test fuzz v1
+string("aaaaaaaaaaa2aa%aaaaaaaaaaaAAaaaAAa")
+string("j")
+uint32(426)
+[]byte("Z")

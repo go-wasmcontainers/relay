@@ -79,7 +79,7 @@ func FuzzServeEgress(f *testing.F) {
 		c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 		c.Read(make([]byte, 1))
 		if x.rawIn.Load() != before {
-			if sni, err := egress.ClientHelloSNI(payload); err != nil || sni != "api.example.org" {
+			if sni, err := egress.ClientHelloSNI(payload); err != nil || egress.Normalize(sni) != "api.example.org" {
 				t.Fatalf("the outside server received bytes for first bytes %x (sni %q, %v)", payload, sni, err)
 			}
 		}

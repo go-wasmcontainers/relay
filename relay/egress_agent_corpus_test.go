@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -25,6 +26,17 @@ func splitHandshake(rec []byte, cuts ...int) []byte {
 		prev = c
 	}
 	return out
+}
+
+// corpusPayloadLen is the length of the []byte on line idx of a corpus file.
+func corpusPayloadLen(t *testing.T, file string, idx int) int {
+	t.Helper()
+	line := strings.Split(file, "\n")[idx]
+	s, err := strconv.Unquote(strings.TrimSuffix(strings.TrimPrefix(line, "[]byte("), ")"))
+	if err != nil {
+		t.Fatalf("corpus line %q: %v", line, err)
+	}
+	return len(s)
 }
 
 // TestFuzzAgentOnDataCorpus keeps the committed seed corpus of FuzzAgentOnData
@@ -50,20 +62,37 @@ func TestFuzzAgentOnDataCorpus(t *testing.T) {
 		"empty-record":       {[]byte{0x16, 3, 1, 0, 0}, 0},
 		"alert":              {[]byte{0x15, 3, 3, 0, 2, 2, 40}, 5},
 	}
+	body := func(name string) string {
+		s := seeds[name]
+		return "go test fuzz v1\n[]byte(" + strconv.Quote(string(s.b)) + ")\nuint8(" + strconv.Itoa(int(s.cut)) + ")\n"
+	}
 	if *updateAgentCorpus {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		for name, s := range seeds {
-			body := "go test fuzz v1\n[]byte(" + strconv.Quote(string(s.b)) + ")\nuint8(" + strconv.Itoa(int(s.cut)) + ")\n"
-			if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+		for name := range seeds {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(body(name)), 0o644); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
+	// Only the generated files are compared; the fuzzer's own finds live beside
+	// them under their hash names and are left alone. A real crypto/tls client
+	// draws its key shares outside Config.Rand, so a seed built from one cannot
+	// be reproduced byte for byte: it is compared by the length of its payload
+	// (the hello's shape is fixed), every other seed exactly.
 	for name := range seeds {
-		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+		got, err := os.ReadFile(filepath.Join(dir, name))
+		want := body(name)
+		switch {
+		case err != nil:
 			t.Errorf("corpus file missing (run with -update-agent-corpus): %v", err)
+		case strings.HasPrefix(name, "hello-"):
+			if n := corpusPayloadLen(t, string(got), 1); n != len(seeds[name].b) {
+				t.Errorf("corpus file %s holds %d bytes, its generator makes %d (run with -update-agent-corpus)", name, n, len(seeds[name].b))
+			}
+		case string(got) != want:
+			t.Errorf("corpus file %s differs from its generator (run with -update-agent-corpus)", name)
 		}
 	}
 }

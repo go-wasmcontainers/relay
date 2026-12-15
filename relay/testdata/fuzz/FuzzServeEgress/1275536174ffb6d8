@@ -1,0 +1,5 @@
+go test fuzz v1
+string("api.example.org")
+string("93\x90184.216.34")
+uint32(513)
+[]byte("0")

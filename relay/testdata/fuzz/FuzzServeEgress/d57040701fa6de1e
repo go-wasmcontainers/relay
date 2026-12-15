@@ -1,0 +1,5 @@
+go test fuzz v1
+string("0")
+string("::%A1027")
+uint32(75)
+[]byte("0")

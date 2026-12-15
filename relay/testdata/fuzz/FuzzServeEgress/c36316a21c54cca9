@@ -1,0 +1,5 @@
+go test fuzz v1
+string("\U00090a26\U00105428")
+string("0")
+uint32(69868)
+[]byte("0")

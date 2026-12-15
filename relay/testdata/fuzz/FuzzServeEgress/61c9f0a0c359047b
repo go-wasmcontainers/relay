@@ -1,0 +1,5 @@
+go test fuzz v1
+string("ȫȫ")
+string("0")
+uint32(69898)
+[]byte("0")

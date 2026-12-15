@@ -1,0 +1,5 @@
+go test fuzz v1
+string("a..b")
+string("::cfff::127127.01\x00\x00\x00")
+uint32(0)
+[]byte("\x16\x03\x01\x00\x00")

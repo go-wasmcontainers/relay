@@ -1,0 +1,5 @@
+go test fuzz v1
+string("\b")
+string("::0000%\x17")
+uint32(62)
+[]byte(":")
