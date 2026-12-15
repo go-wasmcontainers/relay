@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/go-wasmcontainers/relay/egress"
 )
 
 var updateEgressCorpus = flag.Bool("update-egress-corpus", false, "rewrite testdata/fuzz/FuzzServeEgress")
@@ -60,6 +62,12 @@ func TestFuzzServeEgressCorpus(t *testing.T) {
 		"hello-pinned": true, "hello-wrong-name": true, "hello-other-host": true,
 		"hello-wrong-port": true, "hello-truncated": true, "private-address": true, "link-local": true,
 	}
+	// The host name each live hello asks for ("" = a hello that cannot be read).
+	helloSNI := map[string]string{
+		"hello-pinned": "api.example.org", "hello-wrong-name": "evil.example.org",
+		"hello-other-host": "api.example.org", "hello-wrong-port": "api.example.org",
+		"hello-truncated": "", "private-address": "api.example.org", "link-local": "api.example.org",
+	}
 	for name := range seeds {
 		got, err := os.ReadFile(filepath.Join(dir, name))
 		switch {
@@ -68,6 +76,14 @@ func TestFuzzServeEgressCorpus(t *testing.T) {
 		case live[name]:
 			lines := strings.Split(string(got), "\n")
 			p, uerr := strconv.Unquote(strings.TrimSuffix(strings.TrimPrefix(lines[4], "[]byte("), ")"))
+			if want := helloSNI[name]; uerr == nil {
+				sni, serr := egress.ClientHelloSNI([]byte(p))
+				if want == "" && serr == nil {
+					t.Errorf("corpus file %s names %q, its generator makes a hello with no readable name", name, sni)
+				} else if want != "" && (serr != nil || sni != want) {
+					t.Errorf("corpus file %s names %q (%v), want %q (run with -update-egress-corpus)", name, sni, serr, want)
+				}
+			}
 			if uerr != nil || len(p) != len(seeds[name].payload) || lines[1] != "string("+strconv.Quote(seeds[name].name)+")" ||
 				lines[2] != "string("+strconv.Quote(seeds[name].dst)+")" || lines[3] != "uint32("+strconv.FormatUint(uint64(seeds[name].port), 10)+")" {
 				t.Errorf("corpus file %s differs from its generator (run with -update-egress-corpus)", name)
