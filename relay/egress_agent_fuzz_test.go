@@ -11,7 +11,7 @@ import (
 	"github.com/go-wasmcontainers/relay/egress"
 )
 
-func seedHello(f *testing.F, name string) []byte {
+func seedHello(f testing.TB, name string) []byte {
 	a, b := net.Pipe()
 	defer b.Close()
 	go func() {
