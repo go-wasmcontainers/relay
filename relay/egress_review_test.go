@@ -204,6 +204,20 @@ func TestEgressHelloRetryRequestIsRefused(t *testing.T) {
 	eventually(t, "counted as a TLS refusal", func() bool { return x.state().Counters.DeniedTlsName == 1 })
 }
 
+// RFC 8446 5.1: the same HelloRetryRequest split across records is refused too
+// (#23); a record header inside the random must not hide it.
+func TestEgressSplitHelloRetryRequestIsRefused(t *testing.T) {
+	x := newEgEnv(t, relay.EgressLimits{})
+	x.hrr.Store(true)
+	x.hrrSplit.Store(true)
+	_, ep := x.person("ann")
+	resolve(t, ep, "api.example.org")
+	if _, err := dialTLS(t, ep, apiIP, "api.example.org"); err == nil {
+		t.Fatal("a handshake that went through a split HelloRetryRequest")
+	}
+	eventually(t, "counted as a TLS refusal", func() bool { return x.state().Counters.DeniedTlsName == 1 })
+}
+
 // A hello trickled one byte at a time keeps the stream "active" for the idle
 // timer: only the hello deadline ends it (slowloris).
 func TestEgressTrickledHelloTimesOut(t *testing.T) {

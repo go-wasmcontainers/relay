@@ -61,6 +61,7 @@ jobs:
           - { target: FuzzServeEgress, pkg: ./relay }
           - { target: FuzzAgentOnData, pkg: ./relay }
           - { target: FuzzClientHelloSNI, pkg: ./egress }
+          - { target: FuzzIsHelloRetryRequest, pkg: ./egress }
           - { target: FuzzParseAllowlist, pkg: ./egress }
     steps:
       - uses: actions/checkout@v7

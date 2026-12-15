@@ -51,21 +51,61 @@ var helloRetryRandom = [32]byte{
 // open with a HelloRetryRequest. A HelloRetryRequest makes the client send a
 // second ClientHello the gateway never saw, so the relay refuses it
 // (decision D4). decided is false while b is too short to tell: the first
-// 43 bytes are needed (record header, handshake header, version, random).
+// 38 bytes of handshake data are needed (handshake header, version,
+// random).
+//
+// A handshake message may be fragmented across records (RFC 8446 5.1), so the
+// handshake bytes are reassembled over consecutive handshake records before
+// they are read; the 5-byte record headers of the later records never fall
+// inside the random. A stream that breaks the rules of 5.1 before the answer is
+// known (a zero-length handshake fragment, another record type between two
+// fragments of the ServerHello) is reported as hrr, decided: the relay cannot
+// tell what the client will do with it, so it refuses it. The reassembly is
+// bounded by construction: it stops at 38 bytes and each record adds one at least.
 func IsHelloRetryRequest(b []byte) (hrr, decided bool) {
-	if len(b) == 0 {
-		return false, false
+	const need = 4 + 2 + 32
+	var pay []byte
+	i := 0
+	// RFC 8446 5: a change_cipher_spec record may arrive at any time after the
+	// ClientHello and MUST be dropped, so a server can put one in front of a
+	// HelloRetryRequest. Exactly one well-formed record (type 20, length 1,
+	// payload 1) is skipped; a second one, or a malformed one, is not.
+	if len(b) > 0 && b[0] == 0x14 {
+		if len(b) < 6 {
+			return false, false
+		}
+		if b[3] != 0 || b[4] != 1 || b[5] != 1 {
+			return true, true // RFC 8446 5: not a well-formed change_cipher_spec, refuse
+		}
+		i = 6
 	}
-	if b[0] != 0x16 {
-		return false, true
+	for {
+		if len(pay) > 0 && pay[0] != 2 {
+			return false, true // not a ServerHello
+		}
+		if len(pay) >= need {
+			return string(pay[6:need]) == string(helloRetryRandom[:]), true
+		}
+		if i >= len(b) {
+			return false, false
+		}
+		if b[i] != 0x16 {
+			if i == 0 {
+				return false, true // not a handshake answer (alert, plaintext HTTP...)
+			}
+			return true, true // interleaved with a record of another type
+		}
+		if len(b)-i < 5 {
+			return false, false
+		}
+		n := int(b[i+3])<<8 | int(b[i+4])
+		if n == 0 {
+			return true, true
+		}
+		end := min(i+5+n, len(b))
+		pay = append(pay, b[i+5:end]...)
+		i += 5 + n // past the end when the record is not all here: the top of the loop asks for more
 	}
-	if len(b) > 5 && b[5] != 2 {
-		return false, true
-	}
-	if len(b) < 11+32 {
-		return false, false
-	}
-	return string(b[11:11+32]) == string(helloRetryRandom[:]), true
 }
 
 // reader is a sticky-error cursor: after one read past the end every read

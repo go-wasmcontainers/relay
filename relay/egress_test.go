@@ -82,18 +82,19 @@ func (c countConn) Read(p []byte) (int, error) {
 // stands for the whole outside.
 type egEnv struct {
 	*env
-	dns    *fakeDNS
-	srv    net.Listener
-	rawIn  atomic.Int64 // bytes the outside server received
-	conns  atomic.Int64 // TCP connections it accepted
-	closed chan struct{}
-	dialed atomic.Int64
-	mode   atomic.Int32 // what the outside server does after the handshake
-	hold   atomic.Pointer[chan struct{}]
-	greet  atomic.Bool  // the outside server writes before it is spoken to
-	hrr    atomic.Bool  // the outside server answers with a HelloRetryRequest
-	noDial atomic.Bool  // the relay's dial to the outside fails
-	skew   atomic.Int64 // nanoseconds added to the relay's clock
+	dns      *fakeDNS
+	srv      net.Listener
+	rawIn    atomic.Int64 // bytes the outside server received
+	conns    atomic.Int64 // TCP connections it accepted
+	closed   chan struct{}
+	dialed   atomic.Int64
+	mode     atomic.Int32 // what the outside server does after the handshake
+	hold     atomic.Pointer[chan struct{}]
+	greet    atomic.Bool  // the outside server writes before it is spoken to
+	hrr      atomic.Bool  // the outside server answers with a HelloRetryRequest
+	hrrSplit atomic.Bool  // ... split across several records
+	noDial   atomic.Bool  // the relay's dial to the outside fails
+	skew     atomic.Int64 // nanoseconds added to the relay's clock
 }
 
 // advance moves the relay's clock (the gateway's pins included) forward.
@@ -157,7 +158,20 @@ func newEgEnv(t testing.TB, lim relay.EgressLimits) *egEnv {
 				if x.hrr.Load() {
 					// Answer the first bytes with a HelloRetryRequest.
 					c.Read(make([]byte, 1))
-					c.Write(helloRetryRequest())
+					if x.hrrSplit.Load() {
+						// RFC 8446 5.1: the same message in three records, the
+						// random cut by a record header, one write each.
+						pay := helloRetryRequest()[5:]
+						prev := 0
+						for _, cut := range []int{3, 20, len(pay)} {
+							frag := pay[prev:cut]
+							c.Write(append([]byte{0x16, 3, 3, 0, byte(len(frag))}, frag...))
+							time.Sleep(30 * time.Millisecond)
+							prev = cut
+						}
+					} else {
+						c.Write(helloRetryRequest())
+					}
 					io.Copy(io.Discard, c)
 					return
 				}
