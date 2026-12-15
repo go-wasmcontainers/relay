@@ -43,6 +43,10 @@ type agent struct {
 	stopOnce sync.Once
 	// runDone is closed when the read loop returns.
 	runDone chan struct{}
+	// logq carries refusals from the read goroutine to logLoop; the ones a full
+	// queue turns away are counted in egressCounters.logDropped and shown in the
+	// class's egress state (audit_log_dropped).
+	logq chan denyLog
 }
 
 // expect is what the relay decided about a stream before it asked the agent
@@ -73,8 +77,10 @@ func (s *egressSess) agentFor(e *egressClass, guest *conn) *agent {
 	cn.lastSeen.Store(r.cfg.Now().Unix())
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &agent{e: e, sess: s, cn: cn, t: ta, ctx: ctx, cancel: cancel,
-		pending: map[uint32]expect{}, st: map[uint32]*estream{}, runDone: make(chan struct{})}
+		pending: map[uint32]expect{}, st: map[uint32]*estream{}, runDone: make(chan struct{}),
+		logq: make(chan denyLog, agentLogQueue)}
 	s.agent = a
+	go a.logLoop()
 	go cn.writer(ctx)
 	go func() {
 		err := cn.readLoop(ctx)
@@ -560,12 +566,59 @@ func (s *estream) maybeFinish() {
 }
 
 // deniedTLS refuses a stream whose first bytes did not name the pinned host.
+//
+// It runs on the agent's read goroutine (onData) and must never wait for
+// Relay.mu there: the counter is an atomic, the "last refusal" has its own leaf
+// lock, and the flow event goes to the agent's log goroutine through a bounded
+// queue (a full queue drops the event and counts it).
 func (e *egressClass) deniedTLS(s *estream, why string) {
 	e.ctr.tls.Add(1)
 	e.deny(s.x.names[0], why)
-	r := e.r
-	r.mu.Lock()
-	e.c.logFlow(s.x.flow, s.x.aPort, "", v1.Verdict_VERDICT_DENY, firewall.Decision{Reason: "egress to " + strings.Join(s.x.names, ",") + ": " + why}, 0, 0)
-	r.mu.Unlock()
+	s.a.logDenied(s.x, "egress to "+strings.Join(s.x.names, ",")+": "+why)
 	s.abort(v1.Code_CODE_REFUSED, why)
+}
+
+// agentLogQueue bounds the flow events waiting for the log goroutine.
+const agentLogQueue = 64
+
+type denyLog struct {
+	flow   firewall.Flow
+	aPort  string
+	reason string
+}
+
+// logDenied queues a refusal for the flow log without blocking.
+func (a *agent) logDenied(x expect, reason string) {
+	select {
+	case a.logq <- denyLog{flow: x.flow, aPort: x.aPort, reason: reason}:
+	default:
+		a.e.ctr.logDropped.Add(1)
+	}
+}
+
+// logLoop writes the queued refusals to the flow log, the only place of the
+// agent that takes Relay.mu for it. It drains what is queued when the agent ends.
+func (a *agent) logLoop() {
+	for {
+		select {
+		case d := <-a.logq:
+			a.writeLog(d)
+		case <-a.ctx.Done():
+			for {
+				select {
+				case d := <-a.logq:
+					a.writeLog(d)
+				default:
+					return
+				}
+			}
+		}
+	}
+}
+
+func (a *agent) writeLog(d denyLog) {
+	r := a.e.r
+	r.mu.Lock()
+	a.e.c.logFlow(d.flow, d.aPort, "", v1.Verdict_VERDICT_DENY, firewall.Decision{Reason: d.reason}, 0, 0)
+	r.mu.Unlock()
 }

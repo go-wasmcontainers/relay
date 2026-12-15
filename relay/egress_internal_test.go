@@ -156,6 +156,78 @@ func TestAgentIgnoresDataOfDeadStream(t *testing.T) {
 	}
 }
 
+// The agent's read goroutine never waits for Relay.mu (#24): with the lock
+// held elsewhere, a refused ClientHello still returns at once, the refusal is
+// counted, and its flow event is written when the lock is free. Run with -race.
+func TestAgentRefusalDoesNotTakeRelayLockOnReadGoroutine(t *testing.T) {
+	x := newAgentEnv(t, EgressLimits{})
+	s := x.stream(t, 21)
+	r := x.e.r
+	r.mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		s.onData([]byte("GET / HTTP/1.1\r\nHost: api.example.org\r\n\r\n"))
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		r.mu.Unlock()
+		t.Fatal("onData waited for Relay.mu")
+	}
+	if n := x.e.ctr.tls.Load(); n != 1 {
+		r.mu.Unlock()
+		t.Fatalf("%d TLS refusals counted, want 1", n)
+	}
+	r.mu.Unlock()
+	var got bool
+	eventually(t, "the refusal reached the flow log", func() bool {
+		wctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		_ = r.WatchFlows(wctx, x.e.c.s.ID, "", true, 100, func(ev *v1.FlowEvent) error {
+			if strings.Contains(ev.Reason, "TLS server name") {
+				got = true
+			}
+			return nil
+		})
+		return got
+	})
+}
+
+// A burst of refusals while the lock is held fills the bounded queue and drops
+// the rest, counted, instead of blocking the read goroutine.
+func TestAgentRefusalLogQueueIsBounded(t *testing.T) {
+	x := newAgentEnv(t, EgressLimits{})
+	s := x.stream(t, 23)
+	r := x.e.r
+	r.mu.Lock()
+	const n = agentLogQueue + 40
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < n; i++ {
+			x.e.deniedTLS(s, "test")
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		r.mu.Unlock()
+		t.Fatal("deniedTLS blocked on a full log queue")
+	}
+	// The log goroutine may hold one event, waiting for the lock.
+	if d := x.e.ctr.logDropped.Load(); d < n-agentLogQueue-1 || d > n-agentLogQueue {
+		r.mu.Unlock()
+		t.Fatalf("%d dropped, want about %d", d, n-agentLogQueue)
+	}
+	// The drops are visible to members, not only to the counter.
+	st := x.e.proto()
+	r.mu.Unlock()
+	if st.Counters.AuditLogDropped != x.e.ctr.logDropped.Load() || st.Counters.AuditLogDropped == 0 {
+		t.Fatalf("egress state shows %d dropped audit events, counter %d", st.Counters.AuditLogDropped, x.e.ctr.logDropped.Load())
+	}
+}
+
 // A guest that closes before it sent a ClientHello gets its stream reset: no
 // half-open stream waits for the hello timeout.
 func TestAgentGuestClosedBeforeHello(t *testing.T) {

@@ -115,6 +115,7 @@ type egressClass struct {
 
 type egressCounters struct {
 	allowed, notAllowed, private, tls, limit, udp, up, down atomic.Uint64
+	logDropped                                              atomic.Uint64 // refusals whose audit event a full queue dropped
 	active                                                  atomic.Int64
 }
 
@@ -269,7 +270,7 @@ func (e *egressClass) proto() *v1.EgressState {
 	cn := &v1.EgressCounters{Allowed: e.ctr.allowed.Load(), DeniedNotAllowlisted: e.ctr.notAllowed.Load(),
 		DeniedPrivateRange: e.ctr.private.Load(), DeniedTlsName: e.ctr.tls.Load(), DeniedLimit: e.ctr.limit.Load(),
 		DroppedUdp: e.ctr.udp.Load(), BytesUp: e.ctr.up.Load(), BytesDown: e.ctr.down.Load(),
-		ActiveStreams: uint32(max(e.ctr.active.Load(), 0))}
+		ActiveStreams: uint32(max(e.ctr.active.Load(), 0)), AuditLogDropped: e.ctr.logDropped.Load()}
 	e.lastMu.Lock()
 	cn.LastDeniedHost, cn.LastDeniedReason, cn.LastDeniedUnix = e.last.host, e.last.reason, e.last.unix
 	e.lastMu.Unlock()
