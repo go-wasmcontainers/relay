@@ -43,10 +43,10 @@ type agent struct {
 	stopOnce sync.Once
 	// runDone is closed when the read loop returns.
 	runDone chan struct{}
-	// logq carries refusals from the read goroutine to logLoop; logDropped
-	// counts the ones a full queue turned away.
-	logq       chan denyLog
-	logDropped atomic.Uint64
+	// logq carries refusals from the read goroutine to logLoop; the ones a full
+	// queue turns away are counted in egressCounters.logDropped and shown in the
+	// class's egress state (audit_log_dropped).
+	logq chan denyLog
 }
 
 // expect is what the relay decided about a stream before it asked the agent
@@ -592,7 +592,7 @@ func (a *agent) logDenied(x expect, reason string) {
 	select {
 	case a.logq <- denyLog{flow: x.flow, aPort: x.aPort, reason: reason}:
 	default:
-		a.logDropped.Add(1)
+		a.e.ctr.logDropped.Add(1)
 	}
 }
 

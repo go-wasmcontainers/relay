@@ -216,11 +216,16 @@ func TestAgentRefusalLogQueueIsBounded(t *testing.T) {
 		t.Fatal("deniedTLS blocked on a full log queue")
 	}
 	// The log goroutine may hold one event, waiting for the lock.
-	if d := x.ag.logDropped.Load(); d < n-agentLogQueue-1 || d > n-agentLogQueue {
+	if d := x.e.ctr.logDropped.Load(); d < n-agentLogQueue-1 || d > n-agentLogQueue {
 		r.mu.Unlock()
 		t.Fatalf("%d dropped, want about %d", d, n-agentLogQueue)
 	}
+	// The drops are visible to members, not only to the counter.
+	st := x.e.proto()
 	r.mu.Unlock()
+	if st.Counters.AuditLogDropped != x.e.ctr.logDropped.Load() || st.Counters.AuditLogDropped == 0 {
+		t.Fatalf("egress state shows %d dropped audit events, counter %d", st.Counters.AuditLogDropped, x.e.ctr.logDropped.Load())
+	}
 }
 
 // A guest that closes before it sent a ClientHello gets its stream reset: no
