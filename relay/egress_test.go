@@ -90,10 +90,14 @@ type egEnv struct {
 	dialed atomic.Int64
 	mode   atomic.Int32 // what the outside server does after the handshake
 	hold   atomic.Pointer[chan struct{}]
-	greet  atomic.Bool // the outside server writes before it is spoken to
-	hrr    atomic.Bool // the outside server answers with a HelloRetryRequest
-	noDial atomic.Bool // the relay's dial to the outside fails
+	greet  atomic.Bool  // the outside server writes before it is spoken to
+	hrr    atomic.Bool  // the outside server answers with a HelloRetryRequest
+	noDial atomic.Bool  // the relay's dial to the outside fails
+	skew   atomic.Int64 // nanoseconds added to the relay's clock
 }
+
+// advance moves the relay's clock (the gateway's pins included) forward.
+func (x *egEnv) advance(d time.Duration) { x.skew.Add(int64(d)) }
 
 // helloRetryRequest is a TLS 1.3 ServerHello whose random is the fixed
 // HelloRetryRequest value (RFC 8446 4.1.3).
@@ -177,7 +181,7 @@ func newEgEnv(t testing.TB, lim relay.EgressLimits) *egEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := relay.New(relay.Config{Keys: k, Egress: relay.EgressConfig{Resolver: x.dns, Limits: lim, Operator: "test operator",
+	r, err := relay.New(relay.Config{Keys: k, Now: func() time.Time { return time.Now().Add(time.Duration(x.skew.Load())) }, Egress: relay.EgressConfig{Resolver: x.dns, Limits: lim, Operator: "test operator",
 		Dial: func(ctx context.Context, ip netip.Addr, port uint16) (net.Conn, error) {
 			x.dialed.Add(1)
 			if x.noDial.Load() {
@@ -652,6 +656,37 @@ func TestEgressLimitLookups(t *testing.T) {
 	}
 	if x.state().Counters.DeniedLimit != 1 {
 		t.Fatalf("counters: %v", x.state().Counters)
+	}
+}
+
+// A refused name spends the lookup token first (#21): a flood of names that
+// are not allowlisted is cut by the bucket, and writes a bounded number of
+// flow events, not one per frame.
+func TestEgressRefusedLookupsSpendTheTokenAndBoundTheLog(t *testing.T) {
+	x := newEgEnv(t, relay.EgressLimits{LookupsPerSecond: 1})
+	_, ep := x.person("ann")
+	const n = 500
+	for i := 0; i < n; i++ {
+		resolve(t, ep, "nope.example.net")
+	}
+	// The one token went to a refused name: an allowed name gets nothing.
+	if got := resolve(t, ep, "api.example.org"); len(got) != 0 {
+		t.Fatalf("the refused lookups did not spend the token: %v", got)
+	}
+	var events int
+	wctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_ = x.r.WatchFlows(wctx, x.class.Id, "", true, 10000, func(ev *v1.FlowEvent) error {
+		if strings.Contains(ev.Reason, "egress lookup") {
+			events++
+		}
+		return nil
+	})
+	if events == 0 || events > 10 {
+		t.Fatalf("%d lookup flow events for %d refused lookups, want a handful", events, n)
+	}
+	if got := x.state().Counters.DeniedLimit; got < n-10 {
+		t.Fatalf("limit counter %d: the limited lookups must still be counted", got)
 	}
 }
 

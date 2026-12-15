@@ -183,7 +183,7 @@ func newEgressClass(c *class) (*egressClass, error) {
 	}
 	extra := append([]netip.Prefix{c.net}, cfg.Deny...)
 	// al is non-empty and res is set here, which is all NewGateway checks.
-	gw := &egress.Gateway{Allow: al, Resolver: res, Now: time.Now, Extra: slices.Clone(extra)}
+	gw := &egress.Gateway{Allow: al, Resolver: res, Now: c.r.cfg.Now, Extra: slices.Clone(extra)}
 	lim := cfg.Limits.withDefaults()
 	e := &egressClass{r: c.r, c: c, gw: gw, lim: lim, dial: cfg.Dial,
 		bytes: newBucket(lim.ClassBytesPerSecond, lim.ClassBytesPerSecond, time.Now),
@@ -357,6 +357,8 @@ func (cn *conn) connectEgress(id uint32, m *v1.Connect, dst, srcAddr netip.Addr,
 	if srcPort == 0 {
 		return refuse(v1.Code_CODE_LIMIT, "no ephemeral port left")
 	}
+	// Accepted: only now does the use extend the pin's life.
+	e.gw.Renew(s.pins, dst)
 	flow.Src = netip.AddrPortFrom(srcAddr, srcPort)
 	ag := s.agentFor(e, cn)
 	b := ag.cn
@@ -488,6 +490,10 @@ func (e *egressClass) agentGone(cn *conn) {
 	}
 }
 
+// lookupLimited is the refusal of an empty lookup bucket. lookup returns no reason for it, so it is counted but
+// not logged: past the limit the guest could otherwise write one event per frame.
+const lookupLimited = "too many outside lookups"
+
 // lookup answers a guest's name lookup for an allowlisted name: the only
 // outside DNS the relay does (threat model rule 1), rate limited per session.
 // It does not hold Relay.mu. A refusal comes back as why (non-empty) for the
@@ -496,15 +502,21 @@ func (e *egressClass) lookup(s *egressSess, name string) (addrs []netip.Addr, wh
 	name = egress.Normalize(name)
 	refuse := func(reason string) ([]netip.Addr, string) {
 		e.deny(name, reason)
+		if reason == lookupLimited {
+			return nil, "" // counted and shown in the state, not one flow event per frame
+		}
 		return nil, reason
+	}
+	// The token is taken first and spent even when the name is refused: a
+	// guest cannot flood the lookups, or the flow log, with names that are
+	// not allowlisted.
+	if !s.lookup.take(1) {
+		e.ctr.limit.Add(1)
+		return refuse(lookupLimited)
 	}
 	if !e.gw.Allow.Has(name, egress.Port) {
 		e.ctr.notAllowed.Add(1)
 		return refuse("not allowlisted")
-	}
-	if !s.lookup.take(1) {
-		e.ctr.limit.Add(1)
-		return refuse("too many outside lookups")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
