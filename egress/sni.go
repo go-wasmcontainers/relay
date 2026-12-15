@@ -66,6 +66,19 @@ func IsHelloRetryRequest(b []byte) (hrr, decided bool) {
 	const need = 4 + 2 + 32
 	var pay []byte
 	i := 0
+	// RFC 8446 5: a change_cipher_spec record may arrive at any time after the
+	// ClientHello and MUST be dropped, so a server can put one in front of a
+	// HelloRetryRequest. Exactly one well-formed record (type 20, length 1,
+	// payload 1) is skipped; a second one, or a malformed one, is not.
+	if len(b) > 0 && b[0] == 0x14 {
+		if len(b) < 6 {
+			return false, false
+		}
+		if b[3] != 0 || b[4] != 1 || b[5] != 1 {
+			return true, true // RFC 8446 5: not a well-formed change_cipher_spec, refuse
+		}
+		i = 6
+	}
 	for {
 		if len(pay) > 0 && pay[0] != 2 {
 			return false, true // not a ServerHello
