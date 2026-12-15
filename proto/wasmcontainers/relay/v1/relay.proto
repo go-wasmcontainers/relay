@@ -388,6 +388,10 @@ message EgressCounters {
   string last_denied_host = 10;  // no payload; the name or address asked for
   string last_denied_reason = 11;
   int64 last_denied_unix = 12;
+  // Refusals by the egress agent whose audit-log event was dropped because the
+  // bounded log queue was full: the refusal itself still happened and is
+  // counted above.
+  uint64 audit_log_dropped = 13;
 }
 
 message Limits {

@@ -40,6 +40,32 @@ func (b *fuzzTB) Cleanup(fn func()) {
 	}
 }
 
+// isPinnedName is the oracle's own reading of "this server_name is the pinned
+// host", written apart from egress.Normalize so the two cannot share a defect:
+// host names compare ASCII case-insensitively (RFC 4343 2; no Unicode folding,
+// which would match U+212A KELVIN SIGN to "k"), and one trailing dot, the root
+// label, is not part of the name (RFC 6066 3 has a server_name carry none; the
+// gateway tolerates one, as a resolver spells the same host with it).
+func isPinnedName(sni string) bool {
+	const pinned = "api.example.org"
+	if len(sni) == len(pinned)+1 && sni[len(sni)-1] == '.' {
+		sni = sni[:len(sni)-1]
+	}
+	if len(sni) != len(pinned) {
+		return false
+	}
+	for i := 0; i < len(pinned); i++ {
+		c := sni[i]
+		if 'A' <= c && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != pinned[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // FuzzServeEgress drives the outside paths (RESOLVE of any name, CONNECT to
 // any address and port, any first bytes) of a class with egress. The relay must
 // not panic or hang, and the outside server must see nothing unless the first
@@ -79,7 +105,7 @@ func FuzzServeEgress(f *testing.F) {
 		c.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
 		c.Read(make([]byte, 1))
 		if x.rawIn.Load() != before {
-			if sni, err := egress.ClientHelloSNI(payload); err != nil || sni != "api.example.org" {
+			if sni, err := egress.ClientHelloSNI(payload); err != nil || !isPinnedName(sni) {
 				t.Fatalf("the outside server received bytes for first bytes %x (sni %q, %v)", payload, sni, err)
 			}
 		}

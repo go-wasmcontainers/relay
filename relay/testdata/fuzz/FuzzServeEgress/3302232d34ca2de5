@@ -1,0 +1,5 @@
+go test fuzz v1
+string("api.exoral")
+string("0")
+uint32(446)
+[]byte("\x16\x03\x01\x05\xe4")

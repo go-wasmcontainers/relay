@@ -1,0 +1,5 @@
+go test fuzz v1
+string("agpi.E\xc5\xd8)\x13\xc5wexample.org")
+string("93.184.216.34")
+uint32(443)
+[]byte(".tx#C1y\xf8&\xff)W\xd3WkQL\xb1\x9a\xb8\xa8d9\xc3\xf4\xd6\xc4\"u\x052 Y\xaaA0AY`c10'80911$07\"9Fx8!71\xd6\"B")

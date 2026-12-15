@@ -123,6 +123,7 @@ func TestPinsRefreshOnUseAndExpirePerName(t *testing.T) {
 	if names, err := g.Authorize(p, ip[0], 443); err != nil || len(names) != 2 {
 		t.Fatalf("%v %v", names, err)
 	}
+	g.Renew(p, ip[0])
 	*now = now.Add(2 * time.Second) // past a's original expiry, inside b's
 	names, err := g.Authorize(p, ip[0], 443)
 	if err != nil || len(names) != 2 {
@@ -134,6 +135,30 @@ func TestPinsRefreshOnUseAndExpirePerName(t *testing.T) {
 	}
 	if p.Len() != 0 {
 		t.Fatalf("expired pins are kept: %d", p.Len())
+	}
+}
+
+// A refused connect never extends a pin (#20): Authorize, with a refused port
+// or a pass, leaves the expiry alone; only Renew moves it.
+func TestRefusedConnectDoesNotRenewThePin(t *testing.T) {
+	ip := ips("93.184.216.34")
+	r := &fakeResolver{answers: map[string][]netip.Addr{"a.example.com": ip}}
+	g, p, now := newGWNames(t, r, "a.example.com")
+	if _, err := g.Resolve(context.Background(), p, "a.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(PinTTL - time.Second)
+	for i := 0; i < 3; i++ {
+		if _, err := g.Authorize(p, ip[0], 80); !errors.Is(err, ErrPort) {
+			t.Fatalf("port 80: %v", err)
+		}
+		if _, err := g.Authorize(p, ip[0], 443); err != nil {
+			t.Fatalf("authorize: %v", err)
+		}
+	}
+	*now = now.Add(2 * time.Second) // past the original expiry
+	if _, err := g.Authorize(p, ip[0], 443); !errors.Is(err, ErrNotPinned) {
+		t.Fatalf("a refused or merely authorised connect revived the pin: %v", err)
 	}
 }
 

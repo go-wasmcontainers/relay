@@ -1,0 +1,5 @@
+go test fuzz v1
+string("\xff\x00")
+string("non-at-ip")
+uint32(69984)
+[]byte("")

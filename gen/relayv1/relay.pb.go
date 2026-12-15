@@ -3491,8 +3491,12 @@ type EgressCounters struct {
 	LastDeniedHost       string                 `protobuf:"bytes,10,opt,name=last_denied_host,json=lastDeniedHost,proto3" json:"last_denied_host,omitempty"` // no payload; the name or address asked for
 	LastDeniedReason     string                 `protobuf:"bytes,11,opt,name=last_denied_reason,json=lastDeniedReason,proto3" json:"last_denied_reason,omitempty"`
 	LastDeniedUnix       int64                  `protobuf:"varint,12,opt,name=last_denied_unix,json=lastDeniedUnix,proto3" json:"last_denied_unix,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// Refusals by the egress agent whose audit-log event was dropped because the
+	// bounded log queue was full: the refusal itself still happened and is
+	// counted above.
+	AuditLogDropped uint64 `protobuf:"varint,13,opt,name=audit_log_dropped,json=auditLogDropped,proto3" json:"audit_log_dropped,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *EgressCounters) Reset() {
@@ -3605,6 +3609,13 @@ func (x *EgressCounters) GetLastDeniedReason() string {
 func (x *EgressCounters) GetLastDeniedUnix() int64 {
 	if x != nil {
 		return x.LastDeniedUnix
+	}
+	return 0
+}
+
+func (x *EgressCounters) GetAuditLogDropped() uint64 {
+	if x != nil {
+		return x.AuditLogDropped
 	}
 	return 0
 }
@@ -4665,7 +4676,7 @@ const file_wasmcontainers_relay_v1_relay_proto_rawDesc = "" +
 	"\x15session_bytes_per_day\x18\x06 \x01(\x04R\x12sessionBytesPerDay\x12!\n" +
 	"\fidle_seconds\x18\a \x01(\rR\vidleSeconds\x12)\n" +
 	"\x10lifetime_seconds\x18\b \x01(\rR\x0flifetimeSeconds\x12,\n" +
-	"\x12lookups_per_second\x18\t \x01(\x01R\x10lookupsPerSecond\"\xe1\x03\n" +
+	"\x12lookups_per_second\x18\t \x01(\x01R\x10lookupsPerSecond\"\x8d\x04\n" +
 	"\x0eEgressCounters\x12\x18\n" +
 	"\aallowed\x18\x01 \x01(\x04R\aallowed\x124\n" +
 	"\x16denied_not_allowlisted\x18\x02 \x01(\x04R\x14deniedNotAllowlisted\x120\n" +
@@ -4681,7 +4692,8 @@ const file_wasmcontainers_relay_v1_relay_proto_rawDesc = "" +
 	"\x10last_denied_host\x18\n" +
 	" \x01(\tR\x0elastDeniedHost\x12,\n" +
 	"\x12last_denied_reason\x18\v \x01(\tR\x10lastDeniedReason\x12(\n" +
-	"\x10last_denied_unix\x18\f \x01(\x03R\x0elastDeniedUnix\"\x87\x02\n" +
+	"\x10last_denied_unix\x18\f \x01(\x03R\x0elastDeniedUnix\x12*\n" +
+	"\x11audit_log_dropped\x18\r \x01(\x04R\x0fauditLogDropped\"\x87\x02\n" +
 	"\x06Limits\x12\x1f\n" +
 	"\vmax_streams\x18\x01 \x01(\rR\n" +
 	"maxStreams\x12#\n" +

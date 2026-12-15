@@ -1,0 +1,5 @@
+go test fuzz v1
+string("⍔\xed\x03\x98\xff\x00")
+string("\xd9ot-an-i")
+uint32(69984)
+[]byte("")

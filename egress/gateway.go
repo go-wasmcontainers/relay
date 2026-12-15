@@ -130,8 +130,9 @@ func (g *Gateway) Resolve(ctx context.Context, p *Pins, name string) ([]netip.Ad
 // allowed only on port 443 and only for an address this session resolved
 // through the gateway; the address is vetted again. It returns the name the
 // address was pinned for (sorted; several allowlisted names may share an
-// address), one of which the TLS server name must equal. Using a pin
-// refreshes it.
+// address), one of which the TLS server name must equal. Authorize never
+// extends a pin; the caller calls Renew once the connect is truly accepted, so
+// a refusal cannot keep a pin alive past its TTL.
 func (g *Gateway) Authorize(p *Pins, ip netip.Addr, port uint16) (names []string, err error) {
 	if port != Port {
 		return nil, ErrPort
@@ -154,6 +155,10 @@ func (g *Gateway) Authorize(p *Pins, ip netip.Addr, port uint16) (names []string
 	}
 	return names, nil
 }
+
+// Renew refreshes the pins of ip: the session used the address and the
+// connect was accepted. Call it only on the accepting path.
+func (g *Gateway) Renew(p *Pins, ip netip.Addr) { p.renew(ip.Unmap(), g.now()) }
 
 // CheckHello is rule D4: the ClientHello in record must name one of the
 // pinned names. ErrNeedMore means the caller should buffer more of the first
@@ -251,9 +256,20 @@ func (p *Pins) sweep(now time.Time) {
 	}
 }
 
-// lookup returns the names pinned to a, sorted, and refreshes each one's
-// expiry: a pin lives while the session keeps using the address.
+// lookup returns the names pinned to a, sorted. It drops expired pins but
+// never extends one: a refused request must not keep a pin alive. renew is
+// the separate step for an authorised use.
 func (p *Pins) lookup(a netip.Addr, now time.Time) []string {
+	return p.live(a, now, false)
+}
+
+// renew refreshes the expiry of every live name pinned to a: a pin lives while
+// the session keeps (successfully) using the address.
+func (p *Pins) renew(a netip.Addr, now time.Time) {
+	p.live(a, now, true)
+}
+
+func (p *Pins) live(a netip.Addr, now time.Time, renew bool) []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	names := p.m[a]
@@ -264,7 +280,9 @@ func (p *Pins) lookup(a netip.Addr, now time.Time) []string {
 			p.n--
 			continue
 		}
-		names[n] = now.Add(PinTTL)
+		if renew {
+			names[n] = now.Add(PinTTL)
+		}
 		out = append(out, n)
 	}
 	if len(names) == 0 {

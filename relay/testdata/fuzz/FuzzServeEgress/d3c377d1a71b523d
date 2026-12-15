@@ -1,0 +1,5 @@
+go test fuzz v1
+string("鹡\xe6\x82\xdd")
+string("0")
+uint32(2)
+[]byte("0")
