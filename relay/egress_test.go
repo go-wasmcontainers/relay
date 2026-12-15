@@ -90,10 +90,14 @@ type egEnv struct {
 	dialed atomic.Int64
 	mode   atomic.Int32 // what the outside server does after the handshake
 	hold   atomic.Pointer[chan struct{}]
-	greet  atomic.Bool // the outside server writes before it is spoken to
-	hrr    atomic.Bool // the outside server answers with a HelloRetryRequest
-	noDial atomic.Bool // the relay's dial to the outside fails
+	greet  atomic.Bool  // the outside server writes before it is spoken to
+	hrr    atomic.Bool  // the outside server answers with a HelloRetryRequest
+	noDial atomic.Bool  // the relay's dial to the outside fails
+	skew   atomic.Int64 // nanoseconds added to the relay's clock
 }
+
+// advance moves the relay's clock (the gateway's pins included) forward.
+func (x *egEnv) advance(d time.Duration) { x.skew.Add(int64(d)) }
 
 // helloRetryRequest is a TLS 1.3 ServerHello whose random is the fixed
 // HelloRetryRequest value (RFC 8446 4.1.3).
@@ -177,7 +181,7 @@ func newEgEnv(t testing.TB, lim relay.EgressLimits) *egEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := relay.New(relay.Config{Keys: k, Egress: relay.EgressConfig{Resolver: x.dns, Limits: lim, Operator: "test operator",
+	r, err := relay.New(relay.Config{Keys: k, Now: func() time.Time { return time.Now().Add(time.Duration(x.skew.Load())) }, Egress: relay.EgressConfig{Resolver: x.dns, Limits: lim, Operator: "test operator",
 		Dial: func(ctx context.Context, ip netip.Addr, port uint16) (net.Conn, error) {
 			x.dialed.Add(1)
 			if x.noDial.Load() {

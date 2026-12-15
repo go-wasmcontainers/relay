@@ -183,7 +183,7 @@ func newEgressClass(c *class) (*egressClass, error) {
 	}
 	extra := append([]netip.Prefix{c.net}, cfg.Deny...)
 	// al is non-empty and res is set here, which is all NewGateway checks.
-	gw := &egress.Gateway{Allow: al, Resolver: res, Now: time.Now, Extra: slices.Clone(extra)}
+	gw := &egress.Gateway{Allow: al, Resolver: res, Now: c.r.cfg.Now, Extra: slices.Clone(extra)}
 	lim := cfg.Limits.withDefaults()
 	e := &egressClass{r: c.r, c: c, gw: gw, lim: lim, dial: cfg.Dial,
 		bytes: newBucket(lim.ClassBytesPerSecond, lim.ClassBytesPerSecond, time.Now),
@@ -490,9 +490,7 @@ func (e *egressClass) agentGone(cn *conn) {
 	}
 }
 
-// lookupLimited is the refusal of an empty lookup bucket (the literal in
-// lookup must equal it; TestEgressRefusedLookupsSpendTheTokenAndBoundTheLog
-// fails if they drift). lookup returns no reason for it, so it is counted but
+// lookupLimited is the refusal of an empty lookup bucket. lookup returns no reason for it, so it is counted but
 // not logged: past the limit the guest could otherwise write one event per frame.
 const lookupLimited = "too many outside lookups"
 
@@ -514,7 +512,7 @@ func (e *egressClass) lookup(s *egressSess, name string) (addrs []netip.Addr, wh
 	// not allowlisted.
 	if !s.lookup.take(1) {
 		e.ctr.limit.Add(1)
-		return refuse("too many outside lookups")
+		return refuse(lookupLimited)
 	}
 	if !e.gw.Allow.Has(name, egress.Port) {
 		e.ctr.notAllowed.Add(1)
