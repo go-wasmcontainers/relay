@@ -3,7 +3,7 @@ module github.com/go-wasmcontainers/relay
 go 1.27.4
 
 require (
-	connectrpc.com/connect/v2 v2.2.0
+	connectrpc.com/connect/v2 v2.1.0
 	connectrpc.com/cors v0.1.0
 	github.com/coder/websocket v1.8.16
 	github.com/go-authn/oidc v0.13.1
@@ -16,7 +16,7 @@ require (
 	github.com/go-authn/harden v0.4.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/spf13/pflag v1.0.9 // indirect
-	golang.org/x/crypto v0.58.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
 )

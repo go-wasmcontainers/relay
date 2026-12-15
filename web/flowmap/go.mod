@@ -3,7 +3,7 @@ module github.com/go-wasmcontainers/relay/web/flowmap
 go 1.27.4
 
 require (
-	connectrpc.com/connect/v2 v2.2.0
+	connectrpc.com/connect/v2 v2.1.0
 	github.com/go-wasmcontainers/relay v0.1.0
 	github.com/go-widgets/painter v0.22.0
 	github.com/go-widgets/toolkit v0.431.2
