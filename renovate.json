@@ -17,6 +17,13 @@
       "matchManagers": ["github-actions"],
       "matchDepNames": ["node"],
       "allowedVersions": "<23"
+    },
+    {
+      "description": [
+        "Hold connectrpc.com/connect/v2 at v2.1.x: v2.2.0 does not build for GOOS=js GOARCH=wasm (connecthttp/websocket_client.go:245-249 uses websocket.DialOptions fields HTTPClient, HTTPHeader, CompressionMode, CompressionThreshold that the wasm build of the websocket package lacks), which fails the flow map job. Lift when a release builds for js/wasm."
+      ],
+      "matchDepNames": ["connectrpc.com/connect/v2"],
+      "allowedVersions": "<2.2.0"
     }
   ]
 }
