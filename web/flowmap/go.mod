@@ -6,14 +6,14 @@ require (
 	connectrpc.com/connect/v2 v2.1.0
 	github.com/go-wasmcontainers/relay v0.1.0
 	github.com/go-widgets/painter v0.22.0
-	github.com/go-widgets/toolkit v0.431.2
+	github.com/go-widgets/toolkit v0.437.0
 	github.com/go-widgets/webcanvas v0.17.1
 	github.com/mxschmitt/playwright-go v0.6401.0
 )
 
 require (
 	connectrpc.com/cors v0.1.0 // indirect
-	github.com/coder/websocket v1.8.16 // indirect
+	github.com/coder/websocket v1.8.17 // indirect
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc // indirect
 	github.com/deckarep/golang-set/v2 v2.8.0 // indirect
 	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
