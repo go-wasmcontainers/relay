@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -29,10 +28,7 @@ var (
 	ErrNoAddress      = errors.New("egress: the name has no usable IPv4 address")
 	ErrLimit          = errors.New("egress: limit reached")
 	ErrServerName     = errors.New("egress: the TLS server name is not the allowlisted name")
-	// ErrServerNameDot is an ErrServerName: RFC 6066 3 gives a HostName no
-	// trailing dot, so such a server name is refused whatever it names.
-	ErrServerNameDot = fmt.Errorf("%w (it ends with a dot, which RFC 6066 3 excludes)", ErrServerName)
-	ErrStale         = errors.New("egress: the lookup began before the session's pins were cleared")
+	ErrStale          = errors.New("egress: the lookup began before the session's pins were cleared")
 )
 
 // DeniedError is an answer or address refused by the deny table.
@@ -172,11 +168,10 @@ func CheckHello(pinned []string, record []byte) error {
 	if err != nil {
 		return err
 	}
-	// RFC 6066 3: a HostName carries no trailing dot. Normalize and the lookup
-	// paths accept one (a resolver spells a name with it), a ClientHello may not.
-	if strings.HasSuffix(sni, ".") {
-		return ErrServerNameDot
-	}
+	// RFC 6066 3 gives a HostName no trailing dot, but Node, Chrome and the macOS
+	// system Ruby and Python send one for a rooted host (https://host./), and
+	// servers answer it. Normalize drops exactly one, so the hello reaches the
+	// same decision as the undotted name; two dots or a lone dot match no name.
 	if !slices.Contains(pinned, Normalize(sni)) {
 		return ErrServerName
 	}

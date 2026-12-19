@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"net/netip"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -43,10 +44,12 @@ func (b *fuzzTB) Cleanup(fn func()) {
 // isPinnedName is the oracle's own reading of "this server_name is the pinned
 // host", written apart from egress.Normalize so the two cannot share a defect:
 // host names compare ASCII case-insensitively (RFC 4343 2; no Unicode folding,
-// which would match U+212A KELVIN SIGN to "k"). A trailing dot is no match: RFC
-// 6066 3 has a server_name carry none, and the gateway refuses one (lookups
-// accept it, as a resolver spells the same host with it).
-func isPinnedName(sni string) bool { return sameHost(sni, "api.example.org") }
+// which would match U+212A KELVIN SIGN to "k"). Exactly one trailing dot is
+// tolerated: RFC 6066 3 forbids it, but Node, Chrome and the macOS system Ruby
+// and Python send it for a rooted host. Two dots or a lone dot are no match.
+func isPinnedName(sni string) bool {
+	return sameHost(strings.TrimSuffix(sni, "."), "api.example.org")
+}
 
 // sameHost reports whether sni is pinned, compared byte for byte after folding
 // A-Z in sni only (pinned is lower case).
@@ -73,7 +76,8 @@ func TestIsPinnedName(t *testing.T) {
 	}{
 		{"api.example.org", true},
 		{"API.Example.ORG", true},
-		{"api.example.org.", false}, // RFC 6066 3: no trailing dot
+		{"api.example.org.", true}, // one trailing dot is tolerated
+		{"API.EXAMPLE.ORG.", true},
 		{"api.example.org..", false},
 		{"api.example.or", false},   // near miss: one byte short
 		{"api.example.orgg", false}, // near miss: one byte long

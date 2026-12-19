@@ -96,6 +96,40 @@ func TestVerifyRefusesBadInput(t *testing.T) {
 	}
 }
 
+// Only the root MANIFEST.sha256 is the manifest: one nested in a directory is
+// a corpus file like any other, so adding it is reported.
+func TestNestedManifestIsACorpusFile(t *testing.T) {
+	root := recorded(t)
+	write(t, root, "FuzzA/"+Name, "anything")
+	p, err := Verify(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p) != 1 || !strings.Contains(p[0], "FuzzA/"+Name+" is not in the manifest") {
+		t.Fatalf("problems %q, want the nested manifest reported as added", p)
+	}
+}
+
+// A symlink is refused before it is opened, even one to a plain file inside the
+// corpus, and so is a symlink standing in for the root manifest.
+func TestSymlinkIsRefused(t *testing.T) {
+	for _, link := range []string{"FuzzA/alias", Name} {
+		root := recorded(t)
+		if link == Name {
+			if err := os.Remove(filepath.Join(root, Name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(filepath.Join(root, "FuzzA", "seed1"), filepath.Join(root, filepath.FromSlash(link))); err != nil {
+			t.Skip("symlinks unavailable:", err)
+		}
+		_, err := Verify(root)
+		if err == nil || !strings.Contains(err.Error(), "not a regular file") {
+			t.Fatalf("symlink %s: error %v, want \"not a regular file\"", link, err)
+		}
+	}
+}
+
 func TestHashesFailsOnUnreadableFile(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Symlink(filepath.Join(root, "nowhere"), filepath.Join(root, "dangling")); err != nil {

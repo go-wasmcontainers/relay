@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -37,7 +36,16 @@ func Hashes(root string) (map[string]string, error) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() || path.Base(p) == Name {
+		if d.IsDir() {
+			return nil
+		}
+		// Only a regular file is opened: a symlink can point outside the corpus
+		// and a FIFO blocks the read. The root manifest is held to it too, since
+		// Verify reads it.
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("%s is not a regular file (%s)", p, d.Type())
+		}
+		if p == Name { // only the root manifest is the manifest
 			return nil
 		}
 		b, err := fs.ReadFile(fsys, p)
