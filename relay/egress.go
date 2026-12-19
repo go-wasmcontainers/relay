@@ -536,6 +536,6 @@ func (e *egressClass) lookup(s *egressSess, name string) (addrs []netip.Addr, wh
 // goes outside. (An IP literal is answered by the class's own resolver, so it
 // never reaches the gateway, and would be refused there as not allowlisted.)
 func (c *class) isClassName(name string) bool {
-	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	name = egress.Normalize(name) // ASCII fold, the same as resolve in class.go
 	return strings.HasSuffix(name, "."+c.s.DNSDomain)
 }

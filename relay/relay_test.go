@@ -158,6 +158,14 @@ func TestAddressesAndDNS(t *testing.T) {
 	if _, err := curl.Resolve(ctx(t), "web"); err == nil {
 		t.Error("bob's bare 'web' resolved to alice's container")
 	}
+	// The fold is ASCII-only: upper case folds, U+212A KELVIN SIGN is not "k".
+	attach(t, alice, "k")
+	if got, err := curl.Resolve(ctx(t), "K.ALICE.Class."); err != nil || len(got) != 1 {
+		t.Errorf("ASCII upper case, rooted: %v %v", got, err)
+	}
+	if got, err := curl.Resolve(ctx(t), "\u212A.alice.class"); err == nil {
+		t.Errorf("U+212A resolved as k: %v", got)
+	}
 }
 
 func TestIsolatedDeniesThenRuleAllows(t *testing.T) {

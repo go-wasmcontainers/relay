@@ -168,6 +168,10 @@ func CheckHello(pinned []string, record []byte) error {
 	if err != nil {
 		return err
 	}
+	// RFC 6066 3 gives a HostName no trailing dot, but Node, Chrome and the macOS
+	// system Ruby and Python send one for a rooted host (https://host./), and
+	// servers answer it. Normalize drops exactly one, so the hello reaches the
+	// same decision as the undotted name; two dots or a lone dot match no name.
 	if !slices.Contains(pinned, Normalize(sni)) {
 		return ErrServerName
 	}

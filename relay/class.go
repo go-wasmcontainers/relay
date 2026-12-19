@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-wasmcontainers/relay/auth"
+	"github.com/go-wasmcontainers/relay/egress"
 	"github.com/go-wasmcontainers/relay/firewall"
 	v1 "github.com/go-wasmcontainers/relay/gen/relayv1"
 )
@@ -293,7 +294,10 @@ func (c *class) fwPort(id string) *firewall.Port {
 
 // resolve answers a container's name lookup.
 func (c *class) resolve(from *sSess, name string) []netip.Addr {
-	name = strings.TrimSuffix(strings.ToLower(name), ".")
+	// ASCII fold, as the egress allowlist does: class names are lower-case
+	// ASCII (checkDomain, validContainerName, auth.Label), so no stored name
+	// changes, and U+212A KELVIN SIGN no longer lands on "k".
+	name = egress.Normalize(name)
 	if a, err := netip.ParseAddr(name); err == nil {
 		return []netip.Addr{a}
 	}

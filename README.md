@@ -174,6 +174,11 @@ wctr-relay class create lab --require-identity --allow group:students \
 - **SNI must match.** The first TLS record is buffered (at most 16 KiB) and
   its server name must equal the pinned name; missing, mismatched, duplicate,
   split across records, oversize or non-TLS streams are reset and counted.
+  The name is compared case-insensitively (ASCII only). Exactly one trailing
+  dot is tolerated and judged as the undotted name: RFC 6066 section 3 forbids
+  it, but Node, Chrome and the macOS system Ruby and Python send it for a
+  rooted host such as `https://host./`, and servers answer it. Two dots or a
+  lone dot match no name.
   Encrypted ClientHello (the `0xfe0d` extension) is refused, because the
   relay cannot read the name it hides. Nothing of a refused stream reaches
   the outside, and the outside cannot send the guest a byte before the check
