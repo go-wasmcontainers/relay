@@ -2,6 +2,7 @@ package relay_test
 
 import (
 	"context"
+	"net"
 	"net/netip"
 	"strings"
 	"testing"
@@ -67,6 +68,29 @@ func TestEgressZoneTextIsNeverShown(t *testing.T) {
 	// A refusal at the door counts as nothing the allowlist or the pins judged.
 	if st.Allowed != 0 {
 		t.Fatalf("allowed counter %d", st.Allowed)
+	}
+}
+
+// A datagram to a zoned address is dropped at the door too: it is not counted
+// as outside UDP (a zone makes a key of its own for every guest-chosen text).
+func TestEgressZonedDatagramIsNotCounted(t *testing.T) {
+	x := newEgEnv(t, relay.EgressLimits{})
+	_, ep := x.person("ann")
+	pc, err := ep.ListenPacket(ctx(t), "udp", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pc.Close()
+	zoned := net.UDPAddrFromAddrPort(netip.AddrPortFrom(netip.MustParseAddr("2001:db8::1%a note"), 443))
+	for i := 0; i < 3; i++ {
+		pc.WriteTo([]byte("quic"), zoned)
+	}
+	// Datagrams are handled in order: once the plain one is counted, the
+	// zoned ones before it were handled and counted nothing.
+	pc.WriteTo([]byte("quic"), net.UDPAddrFromAddrPort(netip.AddrPortFrom(apiIP, 443)))
+	eventually(t, "udp counted", func() bool { return x.state().Counters.DroppedUdp >= 1 })
+	if got := x.state().Counters.DroppedUdp; got != 1 {
+		t.Fatalf("dropped udp %d, want 1 (the plain one)", got)
 	}
 }
 
