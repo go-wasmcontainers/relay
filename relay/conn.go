@@ -562,11 +562,16 @@ func (cn *conn) resolve(id uint32, m *v1.Resolve) {
 	}
 	var es *egressSess
 	var flow firewall.Flow
+	var srcPort string
 	if s != nil && len(addrs) == 0 && cn.c.eg != nil && !cn.c.eg.cut[cn.session] && !cn.c.isClassName(m.Name) {
 		es = cn.c.eg.session(cn.session)
 		var src netip.Addr
 		if p := cn.ownPort(m.PortId); p != nil {
 			src = cn.c.portAddr(p)
+			// Only an id this session owns may name the source of the log
+			// event: a foreign or invented one would put the guest's text in
+			// another member's log, as that member's lookup.
+			srcPort = m.PortId
 		}
 		flow = firewall.Flow{Protocol: firewall.UDP, Src: netip.AddrPortFrom(src, 0), Dst: netip.AddrPortFrom(netip.IPv4Unspecified(), 53)}
 	}
@@ -589,8 +594,8 @@ func (cn *conn) resolve(id uint32, m *v1.Resolve) {
 			addrs, why := cn.c.eg.lookup(es, m.Name)
 			if why != "" {
 				r.mu.Lock()
-				cn.c.logFlow(flow, m.PortId, "", v1.Verdict_VERDICT_DENY,
-					firewall.Decision{Reason: "egress lookup of \"" + cleanLabel(egress.Normalize(m.Name), 64) + "\" refused: " + cleanLabel(why, 200)}, 0, 0)
+				cn.c.logFlow(flow, srcPort, "", v1.Verdict_VERDICT_DENY,
+					firewall.Decision{Reason: "egress lookup of \"" + cleanLabel(m.Name, 64) + "\" refused: " + cleanLabel(why, 200)}, 0, 0)
 				r.mu.Unlock()
 			}
 			reply(addrs)
@@ -629,7 +634,10 @@ func (cn *conn) connect(id uint32, m *v1.Connect) error {
 		return refuse(v1.Code_CODE_NOT_FOUND, "not your port")
 	}
 	dst, err := netip.ParseAddr(m.DstIp)
-	if err != nil || m.DstPort == 0 || m.DstPort > 65535 {
+	// A zone is free text the guest chooses ("fe80::1%anything"): it would be
+	// shown in the last refusal and logged. No address of the class
+	// or of the outside has one, so it is refused before any of that.
+	if err != nil || dst.Zone() != "" || m.DstPort == 0 || m.DstPort > 65535 {
 		return refuse(v1.Code_CODE_INVALID, "bad destination")
 	}
 	srcAddr := c.portAddr(p)
@@ -826,7 +834,7 @@ func (cn *conn) datagram(m *v1.Datagram) {
 		return
 	}
 	dst, err := netip.ParseAddr(m.DstIp)
-	if err != nil {
+	if err != nil || dst.Zone() != "" { // see connect: a zone is guest text
 		return
 	}
 	r.mu.Lock()

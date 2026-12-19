@@ -202,7 +202,12 @@ wctr-relay class create lab --require-identity --allow group:students \
 - **Logged, and said so.** Destinations are written to the flow log and kept
   for the audit retention (30 days by default). Every student's Welcome
   carries the operator's name, the allowlist, the limits and the counters, so
-  the UI can say who sees what.
+  the UI can say who sees what. The last refusal every member is shown names
+  an allowlisted name or an address, never other guest text: a destination
+  with an IPv6 zone (`fe80::1%anything`) is refused as a bad destination
+  before it is shown, logged or counted. A refused lookup is logged with the
+  name exactly as the guest sent it (`name..` stays `name..`), cleaned and cut
+  at 64 bytes.
 - **Personal egress** is running your own relay with a one-person class:
   you are the operator, and the list is yours.
 
