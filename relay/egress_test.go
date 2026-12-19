@@ -679,7 +679,7 @@ func TestEgressLimitLookups(t *testing.T) {
 func TestEgressLookupTwoTrailingDots(t *testing.T) {
 	x := newEgEnv(t, relay.EgressLimits{LookupsPerSecond: 1e6})
 	_, ep := x.person("ann")
-	for _, n := range []string{"api.example.org..", "API.EXAMPLE.ORG..", "api.example.org..."} {
+	for _, n := range []string{"api.example.org...", "API.EXAMPLE.ORG..", "api.example.org.."} {
 		if got := resolve(t, ep, n); len(got) != 0 {
 			t.Fatalf("%q answered %v", n, got)
 		}
@@ -690,8 +690,14 @@ func TestEgressLookupTwoTrailingDots(t *testing.T) {
 	if last != "" {
 		t.Fatalf("a name ending in two dots reached the outside resolver as %q", last)
 	}
-	if got := x.state().Counters.DeniedNotAllowlisted; got != 3 {
-		t.Fatalf("not-allowlisted counter %d, want 3", got)
+	st := x.state().Counters
+	if st.DeniedNotAllowlisted != 3 {
+		t.Fatalf("not-allowlisted counter %d, want 3", st.DeniedNotAllowlisted)
+	}
+	// A refused name is shown only if it is allowlisted: this one is not, so
+	// the guest-visible refusal must not name "api.example.org.".
+	if st.LastDeniedHost != "" || st.LastDeniedReason != "not allowlisted" {
+		t.Fatalf("last refusal shows host %q, reason %q", st.LastDeniedHost, st.LastDeniedReason)
 	}
 	if got := resolve(t, ep, "api.example.org."); len(got) != 1 {
 		t.Fatalf("one trailing dot: %v", got)

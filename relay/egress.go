@@ -223,7 +223,15 @@ func (e *egressClass) session(id string) *egressSess {
 // say anything but itself): a name another member asked for is theirs, and
 // goes to the flow log only.
 func (e *egressClass) deny(host, reason string) {
-	if _, err := netip.ParseAddr(host); err != nil && !e.gw.Allow.Has(host, egress.Port) {
+	e.denyListed(host, e.gw.Allow.Has(host, egress.Port), reason)
+}
+
+// denyListed is deny when the caller already knows whether host is allowlisted.
+// A caller holding a normalised name must say so itself: asking Has about it
+// would drop a second dot, and "api.example.org.." would be shown as the
+// allowlisted "api.example.org.".
+func (e *egressClass) denyListed(host string, listed bool, reason string) {
+	if _, err := netip.ParseAddr(host); err != nil && !listed {
 		host = ""
 	}
 	e.lastMu.Lock()
@@ -502,8 +510,9 @@ const lookupLimited = "too many outside lookups"
 func (e *egressClass) lookup(s *egressSess, name string) (addrs []netip.Addr, why string) {
 	raw := name
 	name = egress.Normalize(name)
+	listed := e.gw.Allow.Has(raw, egress.Port) // asked of the name as it came: see Has
 	refuse := func(reason string) ([]netip.Addr, string) {
-		e.deny(name, reason)
+		e.denyListed(name, listed, reason)
 		if reason == lookupLimited {
 			return nil, "" // counted and shown in the state, not one flow event per frame
 		}
@@ -516,9 +525,9 @@ func (e *egressClass) lookup(s *egressSess, name string) (addrs []netip.Addr, wh
 		e.ctr.limit.Add(1)
 		return refuse(lookupLimited)
 	}
-	// Has folds its argument: it gets the name as it came, so that exactly one
-	// trailing dot is dropped (name is already folded, for the log and Resolve).
-	if !e.gw.Allow.Has(raw, egress.Port) {
+	// listed was asked of the name as it came (Has folds its argument, so a
+	// folded name would lose a second dot); Resolve gets raw for the same reason.
+	if !listed {
 		e.ctr.notAllowed.Add(1)
 		return refuse("not allowlisted")
 	}
