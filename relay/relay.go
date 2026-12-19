@@ -497,6 +497,11 @@ func (r *Relay) Join(code, display string, id *Identity) (*Joined, error) {
 	if display == "" {
 		return nil, errf(KindInvalid, "a display name is needed")
 	}
+	// A session id wins over a label wherever a member is named (kick, explain),
+	// so a label that reads like an id could never be reached by its owner.
+	if looksLikeSessionID(auth.Label(display)) {
+		return nil, errf(KindInvalid, "that name would read like a session id (s-1, s-2, ...); choose another")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cid, ok := r.codes[norm]
@@ -532,6 +537,21 @@ func (r *Relay) Join(code, display string, id *Identity) (*Joined, error) {
 	}
 	r.audit("session.join", "class", cid, "session", s.ID, "label", s.Label, "identity", s.Identity)
 	return r.issue(c, s)
+}
+
+// looksLikeSessionID reports whether a label has the shape of a session id,
+// "s-" and digits only (the ids newID hands out).
+func looksLikeSessionID(label string) bool {
+	d, ok := strings.CutPrefix(label, "s-")
+	if !ok || d == "" {
+		return false
+	}
+	for _, r := range d {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func allowed(list []string, id *Identity) bool {

@@ -26,7 +26,7 @@ func TestFlowLineNamesTheSenderOfALookupWithoutASourcePort(t *testing.T) {
 	}
 
 	withSrc := mk()
-	withSrc.SrcPortId, withSrc.Src = "p-5", "10.42.1.2:0"
+	withSrc.SrcPortId, withSrc.Src, withSrc.SrcSession = "p-5", "10.42.1.2:0", "s-6"
 	got = flowLine(withSrc)
 	if !strings.HasSuffix(got, strings.Replace(tail, "%s", "10.42.1.2:0", 1)) || strings.Contains(got, "session") {
 		t.Fatalf("a source port: %q", got)

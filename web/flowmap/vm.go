@@ -147,8 +147,18 @@ func (vm *VM) event(e *v1.FlowEvent) Event {
 	who := vm.name(e.SrcPortId)
 	if e.SrcPortId == "" && e.SrcSession != "" {
 		// A refused lookup naming no port of its sender's: say who sent it
-		// (the relay's own session id, not guest text).
+		// (the relay's own session id, not guest text). The member's label goes
+		// beside it when the map knows the session; the id stays, because a label
+		// can be imitated (the relay refuses ones shaped like an id, not every
+		// look-alike). The label is drawn as text by the log widget, never parsed.
 		who = "session " + e.SrcSession
+		if c := vm.cluster[e.SrcSession]; c != nil {
+			label := c.Label
+			if c.Teacher {
+				label = "teacher"
+			}
+			who += " (" + label + ")"
+		}
 	}
 	msg := fmt.Sprintf("%s %s %s -> %s", verdict, protoName(e.Protocol), who, e.Dst)
 	if e.Reason != "" {

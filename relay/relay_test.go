@@ -406,6 +406,39 @@ func TestSpoofing(t *testing.T) {
 	}
 }
 
+// A session id wins over a label in findSession, so a member whose label reads
+// like another session's id (s-<digits>) could never be named by that label:
+// "kick s-N" meant for them would end the real session s-N. Join refuses every
+// display name that becomes such a label, whatever the case or spacing.
+func TestJoinRefusesALabelThatReadsLikeASessionID(t *testing.T) {
+	e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
+	victim, err := e.r.Join(e.class.JoinCode, "Ann", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := victim.Session.Id // s-<digits>
+	digits := strings.TrimPrefix(id, "s-")
+	for _, display := range []string{id, strings.ToUpper(id), "  " + id + "  ", "s " + digits, "S_" + digits, "S--" + digits, digits} {
+		if _, err := e.r.Join(e.class.JoinCode, display, nil); err == nil {
+			t.Errorf("Join(%q) was admitted with a label that reads like session %s", display, id)
+		} else if !strings.Contains(err.Error(), "session id") {
+			t.Errorf("Join(%q) error %q does not say why", display, err)
+		}
+	}
+	// Names that merely contain digits are fine.
+	for _, display := range []string{"s6x", "s-" + digits + "-b", "Ann 2"} {
+		if _, err := e.r.Join(e.class.JoinCode, display, nil); err != nil {
+			t.Errorf("Join(%q): %v", display, err)
+		}
+	}
+	if err := e.r.KickSession(e.class.Id, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.r.Authenticate(victim.Token); err == nil {
+		t.Fatal("kick by id left the session open")
+	}
+}
+
 func TestKickEndsSession(t *testing.T) {
 	e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
 	j, _ := e.r.Join(e.class.JoinCode, "Mallory", nil)

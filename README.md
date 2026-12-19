@@ -212,8 +212,14 @@ wctr-relay class create lab --require-identity --allow group:students \
   frame carried is the sender's own: a lookup that names another member's port,
   an unknown id or none is still logged, with the sender's session and an empty
   source port, so the teacher sees who sent it and the other member's view
-  stays clean. `wctr-relay flows` and the flow map print such a line as
-  `session s-N` (the relay's own session id) where the source would be.
+  stays clean. `wctr-relay flows` prints such a line as `session s-N` (the
+  relay's own session id) where the source would be; the flow map adds the
+  member's label, `session s-N (bob)`, while the session is on the map. To go
+  from the id to the member, run `wctr-relay class sessions CLASS`; `class kick
+  CLASS s-N` takes the id (or the label). An id no longer resolves once the
+  session is gone (kicked or removed), so read it while the member is there.
+  A session id wins over a label, so `Join` refuses a display name whose label
+  would read like an id (`s-6`, `S 6`, `6`): it asks for another name.
 - **Personal egress** is running your own relay with a one-person class:
   you are the operator, and the list is yours.
 
