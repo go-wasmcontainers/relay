@@ -78,6 +78,14 @@ func (c *class) closeSubs() {
 
 // logFlow records a decision. Relay.mu held.
 func (c *class) logFlow(f firewall.Flow, srcPort, dstPort string, verdict v1.Verdict, d firewall.Decision, out, in uint64) {
+	c.logFlowFrom("", f, srcPort, dstPort, verdict, d, out, in)
+}
+
+// logFlowFrom is logFlow for an event whose sender is known by its connection
+// and not by a port: srcSession, when set, is the event's source session
+// whatever srcPort is (it may be empty). It must come from the connection,
+// never from a frame. Relay.mu held.
+func (c *class) logFlowFrom(srcSession string, f firewall.Flow, srcPort, dstPort string, verdict v1.Verdict, d firewall.Decision, out, in uint64) {
 	e := &v1.FlowEvent{
 		TimeUnixNano: c.r.cfg.Now().UnixNano(), ClassId: c.s.ID,
 		SrcPortId: srcPort, Src: f.Src.String(), DstPortId: dstPort, Dst: f.Dst.String(),
@@ -86,6 +94,9 @@ func (c *class) logFlow(f firewall.Flow, srcPort, dstPort string, verdict v1.Ver
 	}
 	if p := c.s.Ports[srcPort]; p != nil {
 		e.SrcSession = p.Session
+	}
+	if srcSession != "" {
+		e.SrcSession = srcSession
 	}
 	if p := c.s.Ports[dstPort]; p != nil {
 		e.DstSession = p.Session

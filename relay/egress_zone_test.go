@@ -74,12 +74,41 @@ func TestEgressRefusedLookupIsLoggedUnderTheSendersPortOnly(t *testing.T) {
 	huge := "<b>" + strings.Repeat("x", 5000) + "\nfake"
 	send(huge, "second.example.net")
 	send("", "third.example.net")
-	for _, ev := range lookupEvents(t, x) {
-		if ev.SrcPortId == annID || (ev.SrcSession != "" && ev.SrcSession != got[0].SrcSession) {
+	all := lookupEvents(t, x)
+	// Four lookups, four events, each attributed to the one who sent it: the
+	// session comes from the connection, so the teacher can tell who filled the
+	// log even when the port id was foreign, invented or empty.
+	if len(all) != 4 {
+		t.Fatalf("four refused lookups logged %d events: %v", len(all), all)
+	}
+	empty := 0
+	for _, ev := range all {
+		if ev.SrcSession != mal.Port().SessionId {
+			t.Fatalf("a refused lookup is attributed to session %q, not its sender %q: %v", ev.SrcSession, mal.Port().SessionId, ev)
+		}
+		if ev.SrcPortId == annID {
 			t.Fatalf("the victim's log carries a lookup it never made: %v", ev)
 		}
-		if ev.SrcPortId != "" && ev.SrcPortId != malID {
+		if ev.SrcPortId == "" {
+			empty++
+		} else if ev.SrcPortId != malID {
 			t.Fatalf("a refused lookup is logged under port %.40q", ev.SrcPortId)
+		}
+	}
+	if empty != 3 {
+		t.Fatalf("%d refused lookups have no source port, want 3", empty)
+	}
+	// The victim's own filtered view (a student's watch) shows none of them.
+	var seen []*v1.FlowEvent
+	wctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_ = x.r.WatchFlows(wctx, x.class.Id, ann.Port().SessionId, false, 10000, func(ev *v1.FlowEvent) error {
+		seen = append(seen, ev)
+		return nil
+	})
+	for _, ev := range seen {
+		if strings.Contains(ev.Reason, "egress lookup") {
+			t.Fatalf("the victim's filtered view carries a lookup it never made: %v", ev)
 		}
 	}
 }

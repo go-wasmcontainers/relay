@@ -207,7 +207,12 @@ wctr-relay class create lab --require-identity --allow group:students \
   with an IPv6 zone (`fe80::1%anything`) is refused as a bad destination
   before it is shown, logged or counted. A refused lookup is logged with the
   name exactly as the guest sent it (`name..` stays `name..`), cleaned and cut
-  at 64 bytes.
+  at 64 bytes. The event names the sender by its session (taken from the
+  connection, never from the frame) and by its port only when the port id the
+  frame carried is the sender's own: a lookup that names another member's port,
+  an unknown id or none is still logged, with the sender's session and an empty
+  source port, so the teacher sees who sent it and the other member's view
+  stays clean.
 - **Personal egress** is running your own relay with a one-person class:
   you are the operator, and the list is yours.
 
