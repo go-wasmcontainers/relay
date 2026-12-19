@@ -11,11 +11,21 @@ import (
 	"github.com/go-wasmcontainers/relay/egress"
 )
 
+// seedHello is the first record a real crypto/tls client sends for name. The
+// curves are listed so the hello has the same shape on every toolchain: with
+// the default list Go 1.27.5 sends a P-384 key share (97 bytes) where 1.27.4
+// sent an X25519 one (32), so the hello was 65 bytes longer (crypto/tls
+// clientKeyShares, handshake_client.go). The hybrid share keeps it the large,
+// post-quantum hello the seeds are meant to be.
 func seedHello(f testing.TB, name string) []byte {
 	a, b := net.Pipe()
 	defer b.Close()
 	go func() {
-		_ = tls.Client(a, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake()
+		cfg := &tls.Config{
+			ServerName: name, InsecureSkipVerify: true,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+		}
+		_ = tls.Client(a, cfg).Handshake()
 		a.Close()
 	}()
 	hdr := make([]byte, 5)

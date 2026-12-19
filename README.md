@@ -177,8 +177,9 @@ wctr-relay class create lab --require-identity --allow group:students \
   The name is compared case-insensitively (ASCII only). Exactly one trailing
   dot is tolerated and judged as the undotted name: RFC 6066 section 3 forbids
   it, but Node, Chrome and the macOS system Ruby and Python send it for a
-  rooted host such as `https://host./`, and servers answer it. Two dots or a
-  lone dot match no name.
+  rooted host such as `https://host./`. The relay only forwards the hello: the
+  origin decides whether it answers one (Go's `crypto/tls` server rejects a
+  dotted server name; others take it). Two dots or a lone dot match no name.
   Encrypted ClientHello (the `0xfe0d` extension) is refused, because the
   relay cannot read the name it hides. Nothing of a refused stream reaches
   the outside, and the outside cannot send the guest a byte before the check

@@ -8,7 +8,8 @@ import (
 )
 
 // RFC 6066 3 gives a HostName no trailing dot, but Node, Chrome and the macOS
-// system Ruby and Python send one for a rooted host, and servers answer it.
+// system Ruby and Python send one for a rooted host. Whether the origin answers
+// it is its business (Go's crypto/tls server rejects it); the relay forwards.
 // A ClientHello with exactly one dot reaches the same decision as the undotted
 // name; two dots or a lone dot stay refused.
 func TestCheckHelloToleratesOneTrailingDot(t *testing.T) {

@@ -175,6 +175,37 @@ func TestResolveOnlyAllowlistedNames(t *testing.T) {
 	}
 }
 
+// Resolve drops exactly one trailing dot: a name ending in two is not the
+// allowlisted name, and nothing is looked up outside for it.
+func TestResolveRefusesTwoTrailingDots(t *testing.T) {
+	r := &fakeResolver{answers: map[string][]netip.Addr{"api.example.com": ips("93.184.216.34")}}
+	g, p, _ := newGW(t, r)
+	for _, n := range []string{"api.example.com..", "API.EXAMPLE.COM..", "api.example.com...", "."} {
+		if _, err := g.Resolve(context.Background(), p, n); !errors.Is(err, ErrNotAllowlisted) {
+			t.Errorf("%q: err = %v", n, err)
+		}
+	}
+	if len(r.calls) != 0 || p.Len() != 0 {
+		t.Fatalf("looked up %v, %d pins", r.calls, p.Len())
+	}
+	if _, err := g.Resolve(context.Background(), p, "api.example.com."); err != nil {
+		t.Fatalf("one dot: %v", err)
+	}
+}
+
+// A gateway with no allowlist at all refuses every name (it did through Has).
+func TestResolveWithoutAllowlistRefuses(t *testing.T) {
+	r := &fakeResolver{answers: map[string][]netip.Addr{"api.example.com": ips("93.184.216.34")}}
+	_, p, _ := newGW(t, r)
+	g := &Gateway{Resolver: r}
+	if _, err := g.Resolve(context.Background(), p, "api.example.com"); !errors.Is(err, ErrNotAllowlisted) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(r.calls) != 0 {
+		t.Fatalf("looked up %v", r.calls)
+	}
+}
+
 // DNS rebinding: a mixed answer is refused whole, nothing is pinned, and a
 // public answer is pinned and then dialled as a literal.
 func TestResolveRebinding(t *testing.T) {

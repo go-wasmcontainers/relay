@@ -673,6 +673,37 @@ func TestEgressLimitLookups(t *testing.T) {
 	}
 }
 
+// A lookup drops exactly one trailing dot, through the real lookup path: a
+// name ending in two dots is refused and nothing is looked up outside. (It
+// used to lose one dot in the lookup and a second one in the allowlist.)
+func TestEgressLookupTwoTrailingDots(t *testing.T) {
+	x := newEgEnv(t, relay.EgressLimits{LookupsPerSecond: 1e6})
+	_, ep := x.person("ann")
+	for _, n := range []string{"api.example.org...", "API.EXAMPLE.ORG..", "api.example.org.."} {
+		if got := resolve(t, ep, n); len(got) != 0 {
+			t.Fatalf("%q answered %v", n, got)
+		}
+	}
+	x.dns.mu.Lock()
+	last := x.dns.last
+	x.dns.mu.Unlock()
+	if last != "" {
+		t.Fatalf("a name ending in two dots reached the outside resolver as %q", last)
+	}
+	st := x.state().Counters
+	if st.DeniedNotAllowlisted != 3 {
+		t.Fatalf("not-allowlisted counter %d, want 3", st.DeniedNotAllowlisted)
+	}
+	// A refused name is shown only if it is allowlisted: this one is not, so
+	// the guest-visible refusal must not name "api.example.org.".
+	if st.LastDeniedHost != "" || st.LastDeniedReason != "not allowlisted" {
+		t.Fatalf("last refusal shows host %q, reason %q", st.LastDeniedHost, st.LastDeniedReason)
+	}
+	if got := resolve(t, ep, "api.example.org."); len(got) != 1 {
+		t.Fatalf("one trailing dot: %v", got)
+	}
+}
+
 // A refused name spends the lookup token first (#21): a flood of names that
 // are not allowlisted is cut by the bucket, and writes a bounded number of
 // flow events, not one per frame.
