@@ -25,6 +25,65 @@ func flowTexts(t *testing.T, x *egEnv) []string {
 	return out
 }
 
+// lookupEvents returns the class's logged refused lookups, as events.
+func lookupEvents(t *testing.T, x *egEnv) []*v1.FlowEvent {
+	t.Helper()
+	var out []*v1.FlowEvent
+	wctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_ = x.r.WatchFlows(wctx, x.class.Id, "", false, 10000, func(ev *v1.FlowEvent) error {
+		if strings.Contains(ev.Reason, "egress lookup") {
+			out = append(out, ev)
+		}
+		return nil
+	})
+	return out
+}
+
+// A refused lookup is logged under the sender's own port, and only under it:
+// the port id is the guest's word, and a foreign or invented one would put the
+// guest's text in another member's log as that member's lookup, or store an
+// id of any size and shape in the log the teacher reads.
+func TestEgressRefusedLookupIsLoggedUnderTheSendersPortOnly(t *testing.T) {
+	x := newEgEnv(t, relay.EgressLimits{LookupsPerSecond: 1e6})
+	_, ann := x.person("ann")
+	_, mal := x.person("mallory")
+	annID, malID := ann.Port().Id, mal.Port().Id
+	if annID == malID {
+		t.Fatal("two members share a port id")
+	}
+	// send resolves a name as the endpoint, but claiming another port id.
+	send := func(claim, name string) {
+		t.Helper()
+		own := mal.Port().Id
+		mal.Port().Id = claim
+		defer func() { mal.Port().Id = own }()
+		resolve(t, mal, name)
+	}
+
+	// The owner's own refused lookup is still logged, under its own port.
+	send(malID, "own.example.net")
+	got := lookupEvents(t, x)
+	if len(got) != 1 || got[0].SrcPortId != malID || got[0].SrcSession == "" {
+		t.Fatalf("the owner's refused lookup: %v", got)
+	}
+
+	// Another member's id, with a chosen name: nothing under the victim.
+	send(annID, "SECRET note from mallory")
+	// An id that matches no port, long and with markup: stored nowhere.
+	huge := "<b>" + strings.Repeat("x", 5000) + "\nfake"
+	send(huge, "second.example.net")
+	send("", "third.example.net")
+	for _, ev := range lookupEvents(t, x) {
+		if ev.SrcPortId == annID || (ev.SrcSession != "" && ev.SrcSession != got[0].SrcSession) {
+			t.Fatalf("the victim's log carries a lookup it never made: %v", ev)
+		}
+		if ev.SrcPortId != "" && ev.SrcPortId != malID {
+			t.Fatalf("a refused lookup is logged under port %.40q", ev.SrcPortId)
+		}
+	}
+}
+
 // A guest that dials an address with a zone must not be able to put text in
 // front of the other members: a zone is free text after the '%', and netip
 // accepts any of it. The destination is refused at the door, before anything

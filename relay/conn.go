@@ -562,11 +562,16 @@ func (cn *conn) resolve(id uint32, m *v1.Resolve) {
 	}
 	var es *egressSess
 	var flow firewall.Flow
+	var srcPort string
 	if s != nil && len(addrs) == 0 && cn.c.eg != nil && !cn.c.eg.cut[cn.session] && !cn.c.isClassName(m.Name) {
 		es = cn.c.eg.session(cn.session)
 		var src netip.Addr
 		if p := cn.ownPort(m.PortId); p != nil {
 			src = cn.c.portAddr(p)
+			// Only an id this session owns may name the source of the log
+			// event: a foreign or invented one would put the guest's text in
+			// another member's log, as that member's lookup.
+			srcPort = m.PortId
 		}
 		flow = firewall.Flow{Protocol: firewall.UDP, Src: netip.AddrPortFrom(src, 0), Dst: netip.AddrPortFrom(netip.IPv4Unspecified(), 53)}
 	}
@@ -589,7 +594,7 @@ func (cn *conn) resolve(id uint32, m *v1.Resolve) {
 			addrs, why := cn.c.eg.lookup(es, m.Name)
 			if why != "" {
 				r.mu.Lock()
-				cn.c.logFlow(flow, m.PortId, "", v1.Verdict_VERDICT_DENY,
+				cn.c.logFlow(flow, srcPort, "", v1.Verdict_VERDICT_DENY,
 					firewall.Decision{Reason: "egress lookup of \"" + cleanLabel(m.Name, 64) + "\" refused: " + cleanLabel(why, 200)}, 0, 0)
 				r.mu.Unlock()
 			}
