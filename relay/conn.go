@@ -630,7 +630,7 @@ func (cn *conn) connect(id uint32, m *v1.Connect) error {
 	}
 	dst, err := netip.ParseAddr(m.DstIp)
 	// A zone is free text the guest chooses ("fe80::1%anything"): it would be
-	// shown in the last refusal, logged and keyed on. No address of the class
+	// shown in the last refusal and logged. No address of the class
 	// or of the outside has one, so it is refused before any of that.
 	if err != nil || dst.Zone() != "" || m.DstPort == 0 || m.DstPort > 65535 {
 		return refuse(v1.Code_CODE_INVALID, "bad destination")

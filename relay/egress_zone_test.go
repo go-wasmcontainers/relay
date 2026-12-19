@@ -57,11 +57,12 @@ func TestEgressZoneTextIsNeverShown(t *testing.T) {
 		t.Fatalf("a zoned literal was answered: %v", got)
 	}
 	st = x.state().Counters
-	if strings.Contains(st.LastDeniedHost, "SECRET") || strings.Contains(st.LastDeniedReason, "SECRET") {
+	// A lookup lower-cases the name: compare without case, or a leak reads "secret".
+	if strings.Contains(strings.ToUpper(st.LastDeniedHost), "SECRET") || strings.Contains(strings.ToUpper(st.LastDeniedReason), "SECRET") {
 		t.Fatalf("a looked-up zone is shown: host %q, reason %q", st.LastDeniedHost, st.LastDeniedReason)
 	}
 	for _, s := range flowTexts(t, x) {
-		if strings.Contains(s, "SECRET") && !strings.Contains(s, "egress lookup of") {
+		if strings.Contains(strings.ToUpper(s), "SECRET") && !strings.Contains(s, "egress lookup of") {
 			t.Fatalf("the flow log carries the guest's zone outside a lookup line: %q", s)
 		}
 	}
@@ -72,7 +73,8 @@ func TestEgressZoneTextIsNeverShown(t *testing.T) {
 }
 
 // A datagram to a zoned address is dropped at the door too: it is not counted
-// as outside UDP (a zone makes a key of its own for every guest-chosen text).
+// as outside UDP (the drop counter would move, and the zone would reach the
+// class map's lookup).
 func TestEgressZonedDatagramIsNotCounted(t *testing.T) {
 	x := newEgEnv(t, relay.EgressLimits{})
 	_, ep := x.person("ann")
