@@ -447,7 +447,13 @@ func flowsCmd(g *globals) *cobra.Command {
 func flowLine(e *v1.FlowEvent) string {
 	t := time.Unix(0, e.TimeUnixNano).Format("15:04:05")
 	verdict := strings.TrimPrefix(e.Verdict.String(), "VERDICT_")
-	s := fmt.Sprintf("%s %-7s %s %s -> %s", t, verdict, firewall.Protocol(e.Protocol), e.Src, e.Dst)
+	src := e.Src
+	if e.SrcPortId == "" && e.SrcSession != "" {
+		// A refused lookup naming no port of its sender's: say who sent it.
+		// The session id is the relay's own (s-N), not guest text.
+		src = "session " + e.SrcSession
+	}
+	s := fmt.Sprintf("%s %-7s %s %s -> %s", t, verdict, firewall.Protocol(e.Protocol), src, e.Dst)
 	if e.EgressRuleId != "" || e.IngressRuleId != "" {
 		s += fmt.Sprintf(" rules=%s,%s", e.EgressRuleId, e.IngressRuleId)
 	}

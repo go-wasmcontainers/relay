@@ -25,6 +25,22 @@ func update(seq uint64, denied bool) *v1.FlowMapUpdate {
 	}
 }
 
+// A refused lookup with no source port still says who sent it.
+func TestVMEventNamesTheSenderWithoutASourcePort(t *testing.T) {
+	vm := NewVM()
+	vm.Apply(update(1, false))
+	lookup := vm.event(&v1.FlowEvent{Verdict: v1.Verdict_VERDICT_DENY, Protocol: v1.Protocol_PROTOCOL_UDP,
+		SrcSession: "s-6", Dst: "0.0.0.0:53", Reason: "egress lookup of \"x\" refused"})
+	if lookup.Message != "deny udp session s-6 -> 0.0.0.0:53 (egress lookup of \"x\" refused)" {
+		t.Fatalf("no source port: %q", lookup.Message)
+	}
+	known := vm.event(&v1.FlowEvent{Verdict: v1.Verdict_VERDICT_DENY, Protocol: v1.Protocol_PROTOCOL_TCP,
+		SrcPortId: "p2", SrcSession: "s2", Dst: "10.42.1.2:22"})
+	if known.Message != "deny tcp bob/curl -> 10.42.1.2:22" {
+		t.Fatalf("a source port: %q", known.Message)
+	}
+}
+
 func TestVMApply(t *testing.T) {
 	vm := NewVM()
 	vm.Apply(update(1, true))
