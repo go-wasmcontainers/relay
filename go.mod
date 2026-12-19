@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	connectrpc.com/connect/v2 v2.1.0
 	connectrpc.com/cors v0.1.0
-	github.com/coder/websocket v1.8.16
+	github.com/coder/websocket v1.8.17
 	github.com/go-authn/oidc v0.13.1
 	github.com/go-authn/servercert v0.7.1
 	github.com/spf13/cobra v1.10.2

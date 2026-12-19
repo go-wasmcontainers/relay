@@ -13,7 +13,7 @@ require (
 	github.com/go-gfx/webgpu v0.19.1 // indirect
 	github.com/go-pkgx/bottle v0.62.1 // indirect
 	github.com/go-wasmcontainers/engine v0.52.0 // indirect
-	github.com/go-wasmcontainers/playground v0.12.8 // indirect
+	github.com/go-wasmcontainers/playground v0.12.9 // indirect
 	github.com/hashicorp/hcl/v2 v2.25.0 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/klauspost/compress v1.20.4 // indirect
