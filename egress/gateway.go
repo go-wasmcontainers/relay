@@ -93,8 +93,8 @@ func (g *Gateway) deny(a netip.Addr) string {
 // signature of DNS rebinding). The vetted IPv4 addresses are pinned for the
 // session and returned; IPv6 answers are vetted but not used in v1 (D7).
 func (g *Gateway) Resolve(ctx context.Context, p *Pins, name string) ([]netip.Addr, error) {
-	name = Normalize(name)
-	if !g.Allow.Has(name, Port) {
+	name = Normalize(name) // once: Has would drop a second dot
+	if !g.Allow.hasNormalized(name, Port) {
 		return nil, ErrNotAllowlisted
 	}
 	// The generation is read before the lookup: a Clear while it runs (a
@@ -169,8 +169,9 @@ func CheckHello(pinned []string, record []byte) error {
 		return err
 	}
 	// RFC 6066 3 gives a HostName no trailing dot, but Node, Chrome and the macOS
-	// system Ruby and Python send one for a rooted host (https://host./), and
-	// servers answer it. Normalize drops exactly one, so the hello reaches the
+	// system Ruby and Python send one for a rooted host (https://host./). The
+	// origin decides whether it answers one (Go's crypto/tls server rejects it);
+	// we only forward. Normalize drops exactly one, so the hello reaches the
 	// same decision as the undotted name; two dots or a lone dot match no name.
 	if !slices.Contains(pinned, Normalize(sni)) {
 		return ErrServerName

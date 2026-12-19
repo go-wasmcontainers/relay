@@ -117,7 +117,17 @@ func (a *Allowlist) Has(name string, port uint16) bool {
 	if a == nil {
 		return false
 	}
-	_, ok := a.set[Dest{Host: Normalize(name), Port: port}]
+	return a.hasNormalized(Normalize(name), port)
+}
+
+// hasNormalized is Has for a name Normalize has already folded. A caller that
+// normalised must not call Has: it would drop a second dot, and a name ending
+// in two dots would be taken for the allowlisted one.
+func (a *Allowlist) hasNormalized(name string, port uint16) bool {
+	if a == nil {
+		return false
+	}
+	_, ok := a.set[Dest{Host: name, Port: port}]
 	return ok
 }
 

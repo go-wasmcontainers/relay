@@ -149,12 +149,18 @@ func TestEgressResolvedCarriesTheTTL(t *testing.T) {
 }
 
 // clientHello captures the first TLS record a real client sends for name.
+// The curves are listed so the hello has one shape on every toolchain (see
+// seedHello in the relay package).
 func clientHello(t testing.TB, name string) []byte {
 	t.Helper()
 	a, b := net.Pipe()
 	defer b.Close()
 	go func() {
-		_ = tls.Client(a, &tls.Config{ServerName: name, InsecureSkipVerify: true}).Handshake()
+		cfg := &tls.Config{
+			ServerName: name, InsecureSkipVerify: true,
+			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+		}
+		_ = tls.Client(a, cfg).Handshake()
 		a.Close()
 	}()
 	hdr := make([]byte, 5)

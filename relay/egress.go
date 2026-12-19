@@ -500,6 +500,7 @@ const lookupLimited = "too many outside lookups"
 // It does not hold Relay.mu. A refusal comes back as why (non-empty) for the
 // caller to put in the flow log, which needs the lock.
 func (e *egressClass) lookup(s *egressSess, name string) (addrs []netip.Addr, why string) {
+	raw := name
 	name = egress.Normalize(name)
 	refuse := func(reason string) ([]netip.Addr, string) {
 		e.deny(name, reason)
@@ -515,13 +516,15 @@ func (e *egressClass) lookup(s *egressSess, name string) (addrs []netip.Addr, wh
 		e.ctr.limit.Add(1)
 		return refuse(lookupLimited)
 	}
-	if !e.gw.Allow.Has(name, egress.Port) {
+	// Has folds its argument: it gets the name as it came, so that exactly one
+	// trailing dot is dropped (name is already folded, for the log and Resolve).
+	if !e.gw.Allow.Has(raw, egress.Port) {
 		e.ctr.notAllowed.Add(1)
 		return refuse("not allowlisted")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	addrs, err := e.gw.Resolve(ctx, s.pins, name)
+	addrs, err := e.gw.Resolve(ctx, s.pins, raw)
 	if err != nil {
 		var de *egress.DeniedError
 		if errors.As(err, &de) {
