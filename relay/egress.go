@@ -219,9 +219,10 @@ func (e *egressClass) session(id string) *egressSess {
 }
 
 // deny records the last refusal every member is shown. A host is shown only
-// when it is an allowlisted name or an address (which the guest cannot make
-// say anything but itself): a name another member asked for is theirs, and
-// goes to the flow log only.
+// when it is an allowlisted name or an address: a name another member asked
+// for is theirs, and goes to the flow log only. An address says nothing but
+// itself because connect refuses a zone (free text after the '%') before it
+// gets here; a zone-bearing address would have let a guest write to everyone.
 func (e *egressClass) deny(host, reason string) {
 	e.denyListed(host, e.gw.Allow.Has(host, egress.Port), reason)
 }
@@ -231,7 +232,8 @@ func (e *egressClass) deny(host, reason string) {
 // would drop a second dot, and "api.example.org.." would be shown as the
 // allowlisted "api.example.org.".
 func (e *egressClass) denyListed(host string, listed bool, reason string) {
-	if _, err := netip.ParseAddr(host); err != nil && !listed {
+	// An address with a zone is not "only itself": the zone is the guest's text.
+	if a, err := netip.ParseAddr(host); (err != nil || a.Zone() != "") && !listed {
 		host = ""
 	}
 	e.lastMu.Lock()

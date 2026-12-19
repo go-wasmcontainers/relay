@@ -298,7 +298,7 @@ func (c *class) resolve(from *sSess, name string) []netip.Addr {
 	// ASCII (checkDomain, validContainerName, auth.Label), so no stored name
 	// changes, and U+212A KELVIN SIGN no longer lands on "k".
 	name = egress.Normalize(name)
-	if a, err := netip.ParseAddr(name); err == nil {
+	if a, err := netip.ParseAddr(name); err == nil && a.Zone() == "" {
 		return []netip.Addr{a}
 	}
 	name = strings.TrimSuffix(name, "."+c.s.DNSDomain)
