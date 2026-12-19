@@ -174,6 +174,9 @@ wctr-relay class create lab --require-identity --allow group:students \
 - **SNI must match.** The first TLS record is buffered (at most 16 KiB) and
   its server name must equal the pinned name; missing, mismatched, duplicate,
   split across records, oversize or non-TLS streams are reset and counted.
+  The name is compared case-insensitively (ASCII only); one that ends with a
+  dot is refused too, since RFC 6066 section 3 gives a server name no
+  trailing dot (a lookup may still spell a name with one).
   Encrypted ClientHello (the `0xfe0d` extension) is refused, because the
   relay cannot read the name it hides. Nothing of a refused stream reaches
   the outside, and the outside cannot send the guest a byte before the check

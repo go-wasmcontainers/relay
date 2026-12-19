@@ -1,0 +1,4 @@
+# The fuzz corpora are pinned by sha256 (MANIFEST.sha256 in each): no end-of-line
+# conversion (core.autocrlf on Windows) may rewrite a byte of them.
+relay/testdata/fuzz/** -text
+egress/testdata/fuzz/** -text

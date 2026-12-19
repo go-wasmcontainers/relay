@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/netip"
 	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -28,7 +29,10 @@ var (
 	ErrNoAddress      = errors.New("egress: the name has no usable IPv4 address")
 	ErrLimit          = errors.New("egress: limit reached")
 	ErrServerName     = errors.New("egress: the TLS server name is not the allowlisted name")
-	ErrStale          = errors.New("egress: the lookup began before the session's pins were cleared")
+	// ErrServerNameDot is an ErrServerName: RFC 6066 3 gives a HostName no
+	// trailing dot, so such a server name is refused whatever it names.
+	ErrServerNameDot = fmt.Errorf("%w (it ends with a dot, which RFC 6066 3 excludes)", ErrServerName)
+	ErrStale         = errors.New("egress: the lookup began before the session's pins were cleared")
 )
 
 // DeniedError is an answer or address refused by the deny table.
@@ -167,6 +171,11 @@ func CheckHello(pinned []string, record []byte) error {
 	sni, err := ClientHelloSNI(record)
 	if err != nil {
 		return err
+	}
+	// RFC 6066 3: a HostName carries no trailing dot. Normalize and the lookup
+	// paths accept one (a resolver spells a name with it), a ClientHello may not.
+	if strings.HasSuffix(sni, ".") {
+		return ErrServerNameDot
 	}
 	if !slices.Contains(pinned, Normalize(sni)) {
 		return ErrServerName

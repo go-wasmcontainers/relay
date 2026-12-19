@@ -43,14 +43,14 @@ func (b *fuzzTB) Cleanup(fn func()) {
 // isPinnedName is the oracle's own reading of "this server_name is the pinned
 // host", written apart from egress.Normalize so the two cannot share a defect:
 // host names compare ASCII case-insensitively (RFC 4343 2; no Unicode folding,
-// which would match U+212A KELVIN SIGN to "k"), and one trailing dot, the root
-// label, is not part of the name (RFC 6066 3 has a server_name carry none; the
-// gateway tolerates one, as a resolver spells the same host with it).
-func isPinnedName(sni string) bool {
-	const pinned = "api.example.org"
-	if len(sni) == len(pinned)+1 && sni[len(sni)-1] == '.' {
-		sni = sni[:len(sni)-1]
-	}
+// which would match U+212A KELVIN SIGN to "k"). A trailing dot is no match: RFC
+// 6066 3 has a server_name carry none, and the gateway refuses one (lookups
+// accept it, as a resolver spells the same host with it).
+func isPinnedName(sni string) bool { return sameHost(sni, "api.example.org") }
+
+// sameHost reports whether sni is pinned, compared byte for byte after folding
+// A-Z in sni only (pinned is lower case).
+func sameHost(sni, pinned string) bool {
 	if len(sni) != len(pinned) {
 		return false
 	}
@@ -64,6 +64,47 @@ func isPinnedName(sni string) bool {
 		}
 	}
 	return true
+}
+
+func TestIsPinnedName(t *testing.T) {
+	for _, c := range []struct {
+		sni  string
+		want bool
+	}{
+		{"api.example.org", true},
+		{"API.Example.ORG", true},
+		{"api.example.org.", false}, // RFC 6066 3: no trailing dot
+		{"api.example.org..", false},
+		{"api.example.or", false},   // near miss: one byte short
+		{"api.example.orgg", false}, // near miss: one byte long
+		{"api.examplf.org", false},  // near miss: one byte off
+		{"api.example.org\x00", false},
+		{"api.example.\u212Arg", false}, // multi-byte rune in place of "o"
+		{"", false},
+		{".", false},
+	} {
+		if got := isPinnedName(c.sni); got != c.want {
+			t.Errorf("isPinnedName(%q) = %v, want %v", c.sni, got, c.want)
+		}
+	}
+}
+
+// U+212A KELVIN SIGN lower-cases to "k" in Unicode, not in a host name.
+func TestSameHostIsASCIIOnly(t *testing.T) {
+	for _, c := range []struct {
+		sni  string
+		want bool
+	}{
+		{"kube.example.org", true},
+		{"KUBE.example.org", true},
+		{"\u212Aube.example.org", false},
+		{"\u212AUBE.example.org", false},
+		{"kube.example.org.", false},
+	} {
+		if got := sameHost(c.sni, "kube.example.org"); got != c.want {
+			t.Errorf("sameHost(%q) = %v, want %v", c.sni, got, c.want)
+		}
+	}
 }
 
 // FuzzServeEgress drives the outside paths (RESOLVE of any name, CONNECT to
