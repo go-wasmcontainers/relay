@@ -376,6 +376,25 @@ func (sc *sClass) newID(prefix string) string {
 	return prefix + strconv.FormatUint(sc.NextID, 10)
 }
 
+// sessionPrefix starts every session id; newID(sessionPrefix) makes them.
+const sessionPrefix = "s-"
+
+// isSessionID reports whether who has exactly the shape newID(sessionPrefix)
+// produces: "s-" and digits. An operator's input of that shape always names a
+// session id (see findSession), never a label.
+func isSessionID(who string) bool {
+	d, ok := strings.CutPrefix(who, sessionPrefix)
+	if !ok || d == "" {
+		return false
+	}
+	for _, r := range d {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 // subnet is the n-th /bits subnet of pfx.
 func subnet(pfx netip.Prefix, bits, n int) netip.Prefix {
 	a := pfx.Addr().As4()

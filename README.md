@@ -207,7 +207,32 @@ wctr-relay class create lab --require-identity --allow group:students \
   with an IPv6 zone (`fe80::1%anything`) is refused as a bad destination
   before it is shown, logged or counted. A refused lookup is logged with the
   name exactly as the guest sent it (`name..` stays `name..`), cleaned and cut
-  at 64 bytes.
+  at 64 bytes. The event names the sender by its session (taken from the
+  connection, never from the frame) and by its port only when the port id the
+  frame carried is the sender's own: a lookup that names another member's port,
+  an unknown id or none is still logged, with the sender's session and an empty
+  source port, so the teacher sees who sent it and the other member's view
+  stays clean. `wctr-relay flows` prints such a line as `session s-N` (the
+  relay's own session id) where the source would be; the flow map adds the
+  member's label, `session s-N (bob)`, while the session is on the map. To go
+  from the id to the member, run `wctr-relay class sessions CLASS`; `class kick
+  CLASS s-N` takes the id (or the label). Wherever the operator names a member
+  (kick, ports of a session, session lookups), input shaped exactly like a
+  session id (`s-` and digits) is always an id and never falls back to a
+  label: once the session is gone (kicked or removed) it is "not found", never
+  another member whose label happens to read `s-N`. A port is named by its
+  id, by `label/container` (`port set s-N/web`: `s-N` is that session, never
+  a label), or by the DNS name `container.label.<domain>` that `port list`
+  prints, which is read by label as printed (`port set`, and `explain` for
+  its SRC and DST, take these forms). The relay no longer makes labels
+  that read like ids: a label that would read `s-N` loses its hyphen. Members
+  named `S` are labelled `s`, `s2`, `s3`..., and members named `3` or
+  `20231234` are labelled `s3` and `s20231234`; older relays labelled them
+  with the hyphen; for sessions that join from now on, the DNS name is
+  `web.s3.<domain>`, and sessions already stored keep theirs. A label
+  stored by an older relay keeps working as its member's DNS name, in `port
+  set` too, and the member is reached by their own id. No name is refused for
+  this.
 - **Personal egress** is running your own relay with a one-person class:
   you are the operator, and the list is yours.
 

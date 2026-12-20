@@ -25,6 +25,39 @@ func update(seq uint64, denied bool) *v1.FlowMapUpdate {
 	}
 }
 
+// A refused lookup with no source port still says who sent it.
+func TestVMEventNamesTheSenderWithoutASourcePort(t *testing.T) {
+	vm := NewVM()
+	vm.Apply(update(1, false))
+	lookup := vm.event(&v1.FlowEvent{Verdict: v1.Verdict_VERDICT_DENY, Protocol: v1.Protocol_PROTOCOL_UDP,
+		SrcSession: "s-6", Dst: "0.0.0.0:53", Reason: "egress lookup of \"x\" refused"})
+	if lookup.Message != "deny udp session s-6 -> 0.0.0.0:53 (egress lookup of \"x\" refused)" {
+		t.Fatalf("no source port: %q", lookup.Message)
+	}
+	// A session the map knows is shown with its label, beside the id; a label
+	// with markup is carried as inert text (the log widget paints text, and the
+	// state sent to the page is JSON-encoded).
+	u := update(2, false)
+	u.Clusters = append(u.Clusters, &v1.MapCluster{Id: "s9", Label: "<img src=x onerror=alert(1)>"})
+	vm.Apply(u)
+	for session, want := range map[string]string{
+		"s2": "deny udp session s2 (bob) -> 0.0.0.0:53",
+		"s0": "deny udp session s0 (teacher) -> 0.0.0.0:53",
+		"s9": "deny udp session s9 (<img src=x onerror=alert(1)>) -> 0.0.0.0:53",
+	} {
+		got := vm.event(&v1.FlowEvent{Verdict: v1.Verdict_VERDICT_DENY, Protocol: v1.Protocol_PROTOCOL_UDP,
+			SrcSession: session, Dst: "0.0.0.0:53"})
+		if got.Message != want {
+			t.Fatalf("known session %s: %q, want %q", session, got.Message, want)
+		}
+	}
+	known := vm.event(&v1.FlowEvent{Verdict: v1.Verdict_VERDICT_DENY, Protocol: v1.Protocol_PROTOCOL_TCP,
+		SrcPortId: "p2", SrcSession: "s2", Dst: "10.42.1.2:22"})
+	if known.Message != "deny tcp bob/curl -> 10.42.1.2:22" {
+		t.Fatalf("a source port: %q", known.Message)
+	}
+}
+
 func TestVMApply(t *testing.T) {
 	vm := NewVM()
 	vm.Apply(update(1, true))

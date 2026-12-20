@@ -406,6 +406,70 @@ func TestSpoofing(t *testing.T) {
 	}
 }
 
+// A label stored before addSession stopped minting id-shaped ones can equal
+// another session's id. An operator's input shaped like an id is always an id:
+// "kick s-N" ends session s-N only, and once it is gone it is not found rather
+// than ending whoever carries the label "s-N". That member is reached by id.
+func TestKickByIDShapedInputNeverFallsBackToALabel(t *testing.T) {
+	e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
+	victim, err := e.r.Join(e.class.JoinCode, "Ann", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holder, err := e.r.Join(e.class.JoinCode, "Bob", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Joins no longer mint id-shaped labels; one stored before that rule can be.
+	name := victim.Session.Id
+	e.r.SetLabelForTest(e.class.Id, holder.Session.Id, name)
+	if err := e.r.KickSession(e.class.Id, name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.r.Authenticate(victim.Token); err == nil {
+		t.Fatal("kick by id left the session open")
+	}
+	if _, err := e.r.Authenticate(holder.Token); err != nil {
+		t.Fatalf("kick %s ended the member labelled %s: %v", name, name, err)
+	}
+	// The session is gone: the same input is not found; the label holder stays.
+	if err := e.r.KickSession(e.class.Id, name); relay.ErrKind(err) != relay.KindNotFound {
+		t.Fatalf("second kick %s: %v, want not found", name, err)
+	}
+	if _, err := e.r.SessionOf(e.class.Id, name); relay.ErrKind(err) != relay.KindNotFound {
+		t.Fatalf("SessionOf %s: %v, want not found", name, err)
+	}
+	if _, err := e.r.ListPorts(e.class.Id, name); relay.ErrKind(err) != relay.KindNotFound {
+		t.Fatalf("ListPorts %s: %v, want not found", name, err)
+	}
+	if _, err := e.r.Authenticate(holder.Token); err != nil {
+		t.Fatalf("holder ended by a lookup of %s: %v", name, err)
+	}
+	// Its own id reaches it.
+	if err := e.r.KickSession(e.class.Id, holder.Session.Id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.r.Authenticate(holder.Token); err == nil {
+		t.Fatal("kick by own id left the session open")
+	}
+}
+
+// Ordinary labels still resolve, and names made of digits can join.
+func TestOrdinaryLabelsStillResolve(t *testing.T) {
+	e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
+	bob, _ := e.r.Join(e.class.JoinCode, "Bob", nil)
+	bob2, _ := e.r.Join(e.class.JoinCode, "Bob", nil)
+	num, err := e.r.Join(e.class.JoinCode, "3", nil)
+	if err != nil {
+		t.Fatalf("a name made of digits must join: %v", err)
+	}
+	for who, want := range map[string]string{"bob": bob.Session.Id, "bob-2": bob2.Session.Id, num.Session.Id: num.Session.Id} {
+		if got, err := e.r.SessionOf(e.class.Id, who); err != nil || got != want {
+			t.Errorf("SessionOf(%q) = %q, %v; want %q", who, got, err, want)
+		}
+	}
+}
+
 func TestKickEndsSession(t *testing.T) {
 	e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
 	j, _ := e.r.Join(e.class.JoinCode, "Mallory", nil)

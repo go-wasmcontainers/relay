@@ -594,7 +594,7 @@ func (cn *conn) resolve(id uint32, m *v1.Resolve) {
 			addrs, why := cn.c.eg.lookup(es, m.Name)
 			if why != "" {
 				r.mu.Lock()
-				cn.c.logFlow(flow, srcPort, "", v1.Verdict_VERDICT_DENY,
+				cn.c.logFlowFrom(cn.session, flow, srcPort, "", v1.Verdict_VERDICT_DENY, // the sender: this connection's session, never the frame's
 					firewall.Decision{Reason: "egress lookup of \"" + cleanLabel(m.Name, 64) + "\" refused: " + cleanLabel(why, 200)}, 0, 0)
 				r.mu.Unlock()
 			}
