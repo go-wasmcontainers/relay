@@ -134,15 +134,23 @@ func (c *class) addSession(display string, teacher bool, identity string) (*sSes
 			label = fmt.Sprintf("%s-%d", base, n)
 		}
 	}
-	s := &sSess{ID: c.s.newID("s-"), Label: label, Display: display, Index: idx, Teacher: teacher,
+	s := &sSess{ID: c.s.newID(sessionPrefix), Label: label, Display: display, Index: idx, Teacher: teacher,
 		Identity: identity, Created: c.r.cfg.Now().Unix()}
 	c.s.Sessions[s.ID] = s
 	return s, nil
 }
 
+// findSession resolves an operator's input to a session: an id or a label.
+// Input shaped like a session id is always an id and never falls back to a
+// label, so a gone session is not found instead of reaching another member
+// whose label reads the same (addSession can mint the label "s-3" for a
+// member named "S", and labels stored before this rule may too).
 func (c *class) findSession(who string) *sSess {
 	if s, ok := c.s.Sessions[who]; ok {
 		return s
+	}
+	if isSessionID(who) {
+		return nil
 	}
 	for _, s := range c.s.Sessions {
 		if s.Label == who {

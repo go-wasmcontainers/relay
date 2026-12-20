@@ -216,10 +216,13 @@ wctr-relay class create lab --require-identity --allow group:students \
   relay's own session id) where the source would be; the flow map adds the
   member's label, `session s-N (bob)`, while the session is on the map. To go
   from the id to the member, run `wctr-relay class sessions CLASS`; `class kick
-  CLASS s-N` takes the id (or the label). An id no longer resolves once the
-  session is gone (kicked or removed), so read it while the member is there.
-  A session id wins over a label, so `Join` refuses a display name whose label
-  would read like an id (`s-6`, `S 6`, `6`): it asks for another name.
+  CLASS s-N` takes the id (or the label). Wherever the operator names a member
+  (kick, ports of a session, session lookups), input shaped exactly like a
+  session id (`s-` and digits) is always an id and never falls back to a
+  label: once the session is gone (kicked or removed) it is "not found", never
+  another member whose label happens to read `s-N` (members named `S` are
+  labelled `s`, `s-2`, `s-3`...). Such a member is reached by their own id,
+  so read the id while the member is there. No name is refused for this.
 - **Personal egress** is running your own relay with a one-person class:
   you are the operator, and the list is yours.
 

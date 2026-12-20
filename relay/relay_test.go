@@ -406,36 +406,76 @@ func TestSpoofing(t *testing.T) {
 	}
 }
 
-// A session id wins over a label in findSession, so a member whose label reads
-// like another session's id (s-<digits>) could never be named by that label:
-// "kick s-N" meant for them would end the real session s-N. Join refuses every
-// display name that becomes such a label, whatever the case or spacing.
-func TestJoinRefusesALabelThatReadsLikeASessionID(t *testing.T) {
+// Members named "S" get the labels s, s-2, s-3 (addSession), and session ids
+// are s-<digits> too. An operator's input shaped like an id is always an id:
+// "kick s-N" ends session s-N only, and once it is gone it is not found rather
+// than ending whoever carries the label "s-N". That member is reached by id.
+func TestKickByIDShapedInputNeverFallsBackToALabel(t *testing.T) {
 	e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
-	victim, err := e.r.Join(e.class.JoinCode, "Ann", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	id := victim.Session.Id // s-<digits>
-	digits := strings.TrimPrefix(id, "s-")
-	for _, display := range []string{id, strings.ToUpper(id), "  " + id + "  ", "s " + digits, "S_" + digits, "S--" + digits, digits} {
-		if _, err := e.r.Join(e.class.JoinCode, display, nil); err == nil {
-			t.Errorf("Join(%q) was admitted with a label that reads like session %s", display, id)
-		} else if !strings.Contains(err.Error(), "session id") {
-			t.Errorf("Join(%q) error %q does not say why", display, err)
+	byID := map[string]*relay.Joined{}
+	var victim, holder *relay.Joined
+	for i := 0; i < 20 && holder == nil; i++ {
+		j, err := e.r.Join(e.class.JoinCode, "S", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byID[j.Session.Id] = j
+		// This member's label may equal the id of an earlier session.
+		if v := byID[j.Session.Label]; v != nil {
+			victim, holder = v, j
 		}
 	}
-	// Names that merely contain digits are fine.
-	for _, display := range []string{"s6x", "s-" + digits + "-b", "Ann 2"} {
-		if _, err := e.r.Join(e.class.JoinCode, display, nil); err != nil {
-			t.Errorf("Join(%q): %v", display, err)
-		}
+	if holder == nil {
+		t.Fatal("no member's label equals another session's id; the setup no longer collides")
 	}
-	if err := e.r.KickSession(e.class.Id, id); err != nil {
+	name := victim.Session.Id // also holder's label
+	if holder.Session.Label != name {
+		t.Fatalf("holder label %q, victim id %q", holder.Session.Label, name)
+	}
+	if err := e.r.KickSession(e.class.Id, name); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := e.r.Authenticate(victim.Token); err == nil {
 		t.Fatal("kick by id left the session open")
+	}
+	if _, err := e.r.Authenticate(holder.Token); err != nil {
+		t.Fatalf("kick %s ended the member labelled %s: %v", name, name, err)
+	}
+	// The session is gone: the same input is not found; the label holder stays.
+	if err := e.r.KickSession(e.class.Id, name); relay.ErrKind(err) != relay.KindNotFound {
+		t.Fatalf("second kick %s: %v, want not found", name, err)
+	}
+	if _, err := e.r.SessionOf(e.class.Id, name); relay.ErrKind(err) != relay.KindNotFound {
+		t.Fatalf("SessionOf %s: %v, want not found", name, err)
+	}
+	if _, err := e.r.ListPorts(e.class.Id, name); relay.ErrKind(err) != relay.KindNotFound {
+		t.Fatalf("ListPorts %s: %v, want not found", name, err)
+	}
+	if _, err := e.r.Authenticate(holder.Token); err != nil {
+		t.Fatalf("holder ended by a lookup of %s: %v", name, err)
+	}
+	// Its own id reaches it.
+	if err := e.r.KickSession(e.class.Id, holder.Session.Id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.r.Authenticate(holder.Token); err == nil {
+		t.Fatal("kick by own id left the session open")
+	}
+}
+
+// Ordinary labels still resolve, and names made of digits can join.
+func TestOrdinaryLabelsStillResolve(t *testing.T) {
+	e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
+	bob, _ := e.r.Join(e.class.JoinCode, "Bob", nil)
+	bob2, _ := e.r.Join(e.class.JoinCode, "Bob", nil)
+	num, err := e.r.Join(e.class.JoinCode, "3", nil)
+	if err != nil {
+		t.Fatalf("a name made of digits must join: %v", err)
+	}
+	for who, want := range map[string]string{"bob": bob.Session.Id, "bob-2": bob2.Session.Id, num.Session.Id: num.Session.Id} {
+		if got, err := e.r.SessionOf(e.class.Id, who); err != nil || got != want {
+			t.Errorf("SessionOf(%q) = %q, %v; want %q", who, got, err, want)
+		}
 	}
 }
 
