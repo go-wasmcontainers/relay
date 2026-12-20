@@ -95,3 +95,68 @@ func TestDNSLookupGoesByLabel(t *testing.T) {
 		t.Fatalf("ann %v, old label %v, new label %v: want three different single answers", ann, old, fresh)
 	}
 }
+
+// Every name port list prints for a port, given back to port set, changes
+// exactly that port, with stored labels that read like session ids: s-A held
+// by member B while session s-A exists, and after it has left, and one that
+// is no session's id. The dotted DNS name is read by label, as it was printed.
+func TestPortNamesPrintedByListPortsRoundTrip(t *testing.T) {
+	e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
+	a, _ := e.r.Join(e.class.JoinCode, "Ann", nil)
+	b, _ := e.r.Join(e.class.JoinCode, "Bob", nil)
+	c, _ := e.r.Join(e.class.JoinCode, "Cy", nil)
+	e.r.SetLabelForTest(e.class.Id, b.Session.Id, a.Session.Id)
+	e.r.SetLabelForTest(e.class.Id, c.Session.Id, "s-20231234")
+	e.r.AddPortForTest(e.class.Id, "p-a", a.Session.Id, "web", 1)
+	e.r.AddPortForTest(e.class.Id, "p-b", b.Session.Id, "web", 2)
+	e.r.AddPortForTest(e.class.Id, "p-c", c.Session.Id, "web", 3)
+	round := func(when string, owners ...string) {
+		t.Helper()
+		ports, err := e.r.ListPorts(e.class.Id, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		on, off := true, false
+		for _, p := range ports {
+			for _, name := range []string{p.Id, p.DnsName} {
+				if _, err := e.r.UpdatePort(e.class.Id, name, nil, false, &on); err != nil {
+					t.Fatalf("%s: port set %q: %v", when, name, err)
+				}
+				for _, id := range owners {
+					if got, want := e.r.PortSecurityForTest(e.class.Id, id), id == p.Id; got != want {
+						t.Errorf("%s: port set %q (port %s): %s is %v, want %v", when, name, p.Id, id, got, want)
+					}
+				}
+				for _, id := range owners {
+					if _, err := e.r.UpdatePort(e.class.Id, id, nil, false, &off); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+	}
+	round("session s-A present", "p-a", "p-b", "p-c")
+	if err := e.r.KickSession(e.class.Id, a.Session.Id); err != nil {
+		t.Fatal(err)
+	}
+	round("session s-A gone", "p-b", "p-c")
+}
+
+// A port left behind by a session that is gone is not reachable by that
+// session's id, even though its stored session still reads as the id.
+func TestPortSetByIDNeedsTheSessionToExist(t *testing.T) {
+	e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
+	a, _ := e.r.Join(e.class.JoinCode, "Ann", nil)
+	idA := a.Session.Id
+	if err := e.r.KickSession(e.class.Id, idA); err != nil {
+		t.Fatal(err)
+	}
+	e.r.AddPortForTest(e.class.Id, "p-orphan", idA, "web", 1)
+	on := true
+	if _, err := e.r.UpdatePort(e.class.Id, idA+"/web", nil, false, &on); relay.ErrKind(err) != relay.KindNotFound {
+		t.Fatalf("port set on a gone session's leftover port: %v, want not found", err)
+	}
+	if e.r.PortSecurityForTest(e.class.Id, "p-orphan") {
+		t.Fatal("the leftover port was changed")
+	}
+}

@@ -297,6 +297,11 @@ func (c *class) findPort(ref string) (string, *sPort) {
 		return ref, p
 	}
 	label, ctr, ok := strings.Cut(ref, "/")
+	// As in findSession, an id-shaped first part of "label/container" (operator
+	// input) is that session's id and never a label (gone: not found). The
+	// dotted "container.label[.domain]" is the DNS name port list prints from
+	// the stored label, so it is read by label alone.
+	byID := ok && isSessionID(label)
 	if !ok {
 		parts := strings.Split(strings.TrimSuffix(ref, "."+c.s.DNSDomain), ".")
 		if len(parts) != 2 {
@@ -304,9 +309,6 @@ func (c *class) findPort(ref string) (string, *sPort) {
 		}
 		ctr, label = parts[0], parts[1]
 	}
-	// As in findSession, an id-shaped first part is that session's id and never
-	// a label (gone: not found).
-	byID := isSessionID(label)
 	for id, p := range c.s.Ports {
 		if byID {
 			if p.Session == label && p.Container == ctr && c.s.Sessions[label] != nil {
