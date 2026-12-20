@@ -142,6 +142,45 @@ func TestPortNamesPrintedByListPortsRoundTrip(t *testing.T) {
 	round("session s-A gone", "p-b", "p-c")
 }
 
+// "s-N/<container>" names that session's container only: with two containers
+// in one session, the other one is never changed, whatever the listing order,
+// and an unknown container is refused.
+func TestPortSetByIDNamesOnlyTheNamedContainer(t *testing.T) {
+	for _, order := range [][2]string{{"web", "db"}, {"db", "web"}} {
+		for round := 0; round < 8; round++ {
+			e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
+			a, _ := e.r.Join(e.class.JoinCode, "Ann", nil)
+			id := a.Session.Id
+			e.r.AddPortForTest(e.class.Id, "p-first", id, order[0], 1)
+			e.r.AddPortForTest(e.class.Id, "p-second", id, order[1], 2)
+			on := true
+			for _, ctr := range order {
+				want, other := "p-first", "p-second"
+				if ctr == order[1] {
+					want, other = other, want
+				}
+				if _, err := e.r.UpdatePort(e.class.Id, id+"/"+ctr, nil, false, &on); err != nil {
+					t.Fatal(err)
+				}
+				if !e.r.PortSecurityForTest(e.class.Id, want) || e.r.PortSecurityForTest(e.class.Id, other) {
+					t.Fatalf("order %v: port set %s/%s: %s is %v, %s is %v", order, id, ctr, want,
+						e.r.PortSecurityForTest(e.class.Id, want), other, e.r.PortSecurityForTest(e.class.Id, other))
+				}
+				off := false
+				if _, err := e.r.UpdatePort(e.class.Id, id+"/"+ctr, nil, false, &off); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := e.r.UpdatePort(e.class.Id, id+"/nope", nil, false, &on); relay.ErrKind(err) != relay.KindNotFound {
+				t.Fatalf("unknown container: %v, want not found", err)
+			}
+			if e.r.PortSecurityForTest(e.class.Id, "p-first") || e.r.PortSecurityForTest(e.class.Id, "p-second") {
+				t.Fatal("an unknown container changed a port")
+			}
+		}
+	}
+}
+
 // A port left behind by a session that is gone is not reachable by that
 // session's id, even though its stored session still reads as the id.
 func TestPortSetByIDNeedsTheSessionToExist(t *testing.T) {
