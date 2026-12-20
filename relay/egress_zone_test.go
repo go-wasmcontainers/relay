@@ -40,6 +40,37 @@ func lookupEvents(t *testing.T, x *egEnv) []*v1.FlowEvent {
 	return out
 }
 
+// The reason of a refused lookup can be the resolver's own error text, which a
+// name the guest chose can shape. It reaches the flow log, and so the teacher's
+// page, only cleaned and bounded: no markup, quote, ampersand or control byte.
+func TestEgressRefusedLookupReasonIsCleanedAndBounded(t *testing.T) {
+	x := newEgEnv(t, relay.EgressLimits{LookupsPerSecond: 1e6})
+	_, ann := x.person("ann")
+	hostile := "<img src=x onerror=alert(1)> \"q\" &amp; \x1b[31m\n" + strings.Repeat("A", 400)
+	x.dns.mu.Lock()
+	delete(x.dns.m, "other.example.org")
+	x.dns.errText = hostile
+	x.dns.mu.Unlock()
+	resolve(t, ann, "other.example.org")
+	got := lookupEvents(t, x)
+	if len(got) != 1 {
+		t.Fatalf("logged lookups: %v", got)
+	}
+	_, r, ok := strings.Cut(got[0].Reason, "refused: ") // the relay's own frame has quotes
+	if !ok {
+		t.Fatalf("unexpected reason %q", got[0].Reason)
+	}
+	if strings.ContainsAny(r, "<>\"&\x1b\n") {
+		t.Errorf("reason carries markup or control bytes: %q", r)
+	}
+	if !strings.Contains(r, "onerror=alert(1)") {
+		t.Errorf("the resolver's words are gone, the test checks nothing: %q", r)
+	}
+	if len(r) > 200+len("...") {
+		t.Errorf("reason is not bounded (%d bytes): %q", len(r), r)
+	}
+}
+
 // A refused lookup is logged under the sender's own port, and only under it:
 // the port id is the guest's word, and a foreign or invented one would put the
 // guest's text in another member's log as that member's lookup, or store an

@@ -220,9 +220,14 @@ wctr-relay class create lab --require-identity --allow group:students \
   (kick, ports of a session, session lookups), input shaped exactly like a
   session id (`s-` and digits) is always an id and never falls back to a
   label: once the session is gone (kicked or removed) it is "not found", never
-  another member whose label happens to read `s-N` (members named `S` are
-  labelled `s`, `s-2`, `s-3`...). Such a member is reached by their own id,
-  so read the id while the member is there. No name is refused for this.
+  another member whose label happens to read `s-N`. This holds for
+  `port set s-N/web` too: `s-N` is that session, never a label. The relay no
+  longer makes such labels: a label that would read `s-N` loses its hyphen
+  (`s3`), so members named `S` are labelled `s`, `s2`, `s3`..., and members
+  named `3` or `20231234` are labelled `s3` and `s20231234` (before, `s-3`
+  and `s-20231234`: their DNS name, `web.s3.<domain>`, changed with it). A
+  label stored before this still works as the DNS name of its member and the
+  member is reached by their own id. No name is refused for this.
 - **Personal egress** is running your own relay with a one-person class:
   you are the operator, and the list is yours.
 

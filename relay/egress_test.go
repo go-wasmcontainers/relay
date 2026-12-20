@@ -44,18 +44,24 @@ type fakeDNS struct {
 	// hold, when set, is called after the answer is chosen and before it is
 	// returned: a test parks a lookup in flight with it.
 	hold func(name string)
+	// errText, when set, is the text of the error a name that is not in m gets
+	// in place of NXDOMAIN: a resolver's own words are not the relay's.
+	errText string
 }
 
 func (f *fakeDNS) LookupAddrs(_ context.Context, name string) ([]netip.Addr, error) {
 	f.mu.Lock()
 	f.last = name
 	a, ok := f.m[strings.TrimSuffix(name, ".")]
-	hold := f.hold
+	hold, errText := f.hold, f.errText
 	f.mu.Unlock()
 	if hold != nil {
 		hold(name)
 	}
 	if !ok {
+		if errText != "" {
+			return nil, errors.New(errText)
+		}
 		return nil, errors.New("NXDOMAIN")
 	}
 	return a, nil

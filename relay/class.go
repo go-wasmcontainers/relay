@@ -129,10 +129,7 @@ func (c *class) addSession(display string, teacher bool, identity string) (*sSes
 		if base == "teacher" {
 			base = "s-teacher"
 		}
-		label = base
-		for n := 2; labels[label]; n++ {
-			label = fmt.Sprintf("%s-%d", base, n)
-		}
+		label = uniqueLabel(base, labels)
 	}
 	s := &sSess{ID: c.s.newID(sessionPrefix), Label: label, Display: display, Index: idx, Teacher: teacher,
 		Identity: identity, Created: c.r.cfg.Now().Unix()}
@@ -140,11 +137,31 @@ func (c *class) addSession(display string, teacher bool, identity string) (*sSes
 	return s, nil
 }
 
+// uniqueLabel turns a derived label into one not in taken, and never one shaped
+// like a session id (isSessionID): operator input of that shape names a session
+// by id (findSession, findPort), so a label of that shape could not be typed.
+// An id-shaped candidate loses its hyphen ("s-3" becomes "s3"; "s" taken, then
+// "s-2" becomes "s2"), which keeps it a valid DNS label and within the length
+// bound (one byte shorter than the id-shaped form).
+func uniqueLabel(base string, taken map[string]bool) string {
+	fit := func(l string) string {
+		if isSessionID(l) {
+			return strings.Replace(l, "-", "", 1)
+		}
+		return l
+	}
+	label := fit(base)
+	for n := 2; taken[label]; n++ {
+		label = fit(fmt.Sprintf("%s-%d", base, n))
+	}
+	return label
+}
+
 // findSession resolves an operator's input to a session: an id or a label.
 // Input shaped like a session id is always an id and never falls back to a
 // label, so a gone session is not found instead of reaching another member
-// whose label reads the same (addSession can mint the label "s-3" for a
-// member named "S", and labels stored before this rule may too).
+// whose label reads the same. addSession no longer mints such labels
+// (uniqueLabel), but labels stored before that may be.
 func (c *class) findSession(who string) *sSess {
 	if s, ok := c.s.Sessions[who]; ok {
 		return s
@@ -287,7 +304,16 @@ func (c *class) findPort(ref string) (string, *sPort) {
 		}
 		ctr, label = parts[0], parts[1]
 	}
+	// As in findSession, an id-shaped first part is that session's id and never
+	// a label (gone: not found).
+	byID := isSessionID(label)
 	for id, p := range c.s.Ports {
+		if byID {
+			if p.Session == label && p.Container == ctr && c.s.Sessions[label] != nil {
+				return id, p
+			}
+			continue
+		}
 		if s := c.s.Sessions[p.Session]; s != nil && s.Label == label && p.Container == ctr {
 			return id, p
 		}

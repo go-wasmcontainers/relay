@@ -149,8 +149,8 @@ func (vm *VM) event(e *v1.FlowEvent) Event {
 		// A refused lookup naming no port of its sender's: say who sent it
 		// (the relay's own session id, not guest text). The member's label goes
 		// beside it when the map knows the session (the teacher's label is
-		// "teacher"); the id stays, because a label can be imitated (a member
-		// named "S" can be labelled s-3). The log widget draws it as text.
+		// "teacher"); the id stays, because a label can be imitated (a label
+		// stored by an older relay can read like an id). The log widget draws it as text.
 		who = "session " + e.SrcSession
 		if c := vm.cluster[e.SrcSession]; c != nil {
 			who += " (" + c.Label + ")"

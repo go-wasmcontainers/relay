@@ -406,32 +406,23 @@ func TestSpoofing(t *testing.T) {
 	}
 }
 
-// Members named "S" get the labels s, s-2, s-3 (addSession), and session ids
-// are s-<digits> too. An operator's input shaped like an id is always an id:
+// A label stored before addSession stopped minting id-shaped ones can equal
+// another session's id. An operator's input shaped like an id is always an id:
 // "kick s-N" ends session s-N only, and once it is gone it is not found rather
 // than ending whoever carries the label "s-N". That member is reached by id.
 func TestKickByIDShapedInputNeverFallsBackToALabel(t *testing.T) {
 	e := newEnv(t, v1.Template_TEMPLATE_ISOLATED, relay.Limits{})
-	byID := map[string]*relay.Joined{}
-	var victim, holder *relay.Joined
-	for i := 0; i < 20 && holder == nil; i++ {
-		j, err := e.r.Join(e.class.JoinCode, "S", nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		byID[j.Session.Id] = j
-		// This member's label may equal the id of an earlier session.
-		if v := byID[j.Session.Label]; v != nil {
-			victim, holder = v, j
-		}
+	victim, err := e.r.Join(e.class.JoinCode, "Ann", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if holder == nil {
-		t.Fatal("no member's label equals another session's id; the setup no longer collides")
+	holder, err := e.r.Join(e.class.JoinCode, "Bob", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	name := victim.Session.Id // also holder's label
-	if holder.Session.Label != name {
-		t.Fatalf("holder label %q, victim id %q", holder.Session.Label, name)
-	}
+	// Joins no longer mint id-shaped labels; one stored before that rule can be.
+	name := victim.Session.Id
+	e.r.SetLabelForTest(e.class.Id, holder.Session.Id, name)
 	if err := e.r.KickSession(e.class.Id, name); err != nil {
 		t.Fatal(err)
 	}
