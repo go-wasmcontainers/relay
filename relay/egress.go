@@ -346,7 +346,12 @@ func (cn *conn) connectEgress(id uint32, m *v1.Connect, dst, srcAddr netip.Addr,
 	// The class firewall judges the outside like any other destination: an
 	// "outside" port with no port security, so the guest's egress rules
 	// decide (a class that removed them has no way out).
-	if d := c.pol.Evaluate(flow, c.fwPort(m.PortId), &firewall.Port{ID: "outside", Addr: dst}); !d.Allowed {
+	d := e.judge(flow, m.PortId)
+	if d.Refused { // out of reach: counted as a private-range denial
+		e.ctr.private.Add(1)
+		return denied(v1.Code_CODE_REFUSED, "refused by the firewall: "+d.Reason)
+	}
+	if !d.Allowed {
 		e.ctr.notAllowed.Add(1)
 		return denied(v1.Code_CODE_REFUSED, "refused by the firewall: "+d.Reason)
 	}
@@ -405,6 +410,14 @@ func (cn *conn) connectEgress(id uint32, m *v1.Connect, dst, srcAddr netip.Addr,
 		SrcIp: srcAddr.String(), SrcPort: uint32(srcPort)})
 	c.logFlow(flow, m.PortId, "", v1.Verdict_VERDICT_ALLOW, firewall.Decision{Allowed: true, Reason: "egress to " + name}, 0, 0)
 	return nil
+}
+
+// judge is the class firewall's verdict on a flow from a port of the class to
+// the outside. Beyond the class's rules, it refuses every address the gateway
+// never dials, so the firewall holds even if the gateway's own checks do not.
+// Relay.mu held.
+func (e *egressClass) judge(flow firewall.Flow, portID string) firewall.Decision {
+	return e.c.pol.Evaluate(flow, e.c.fwPort(portID), &firewall.Port{ID: "outside", Addr: flow.Dst.Addr(), Refuses: e.gw.Refused})
 }
 
 // destFull reports whether a new stream would take any of the names over the

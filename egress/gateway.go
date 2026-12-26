@@ -74,7 +74,10 @@ func (g *Gateway) now() time.Time {
 	return time.Now()
 }
 
-func (g *Gateway) deny(a netip.Addr) string {
+// Refused reports why a is never dialled by this gateway: the built-in table
+// (see Denied) or one of Extra. "" means it may be. The relay gives it to the
+// class firewall too, so that one table serves both.
+func (g *Gateway) Refused(a netip.Addr) string {
 	if r := Denied(a); r != "" {
 		return r
 	}
@@ -108,7 +111,7 @@ func (g *Gateway) Resolve(ctx context.Context, p *Pins, name string) ([]netip.Ad
 	}
 	var v4 []netip.Addr
 	for _, a := range addrs {
-		if r := g.deny(a); r != "" {
+		if r := g.Refused(a); r != "" {
 			return nil, &DeniedError{Addr: a, Reason: r}
 		}
 		if u := a.Unmap(); u.Is4() {
@@ -138,7 +141,7 @@ func (g *Gateway) Authorize(p *Pins, ip netip.Addr, port uint16) (names []string
 		return nil, ErrPort
 	}
 	ip = ip.Unmap()
-	if r := g.deny(ip); r != "" {
+	if r := g.Refused(ip); r != "" {
 		return nil, &DeniedError{Addr: ip, Reason: r}
 	}
 	pinned := p.lookup(ip, g.now())
@@ -189,7 +192,7 @@ func (g *Gateway) Control(network, address string, _ syscall.RawConn) error {
 	if ap.Port() != Port {
 		return ErrPort
 	}
-	if r := g.deny(ap.Addr()); r != "" {
+	if r := g.Refused(ap.Addr()); r != "" {
 		return &DeniedError{Addr: ap.Addr(), Reason: r}
 	}
 	return nil
