@@ -347,7 +347,11 @@ func (cn *conn) connectEgress(id uint32, m *v1.Connect, dst, srcAddr netip.Addr,
 	// "outside" port with no port security, so the guest's egress rules
 	// decide (a class that removed them has no way out).
 	if d := e.judge(flow, m.PortId); !d.Allowed {
-		e.ctr.notAllowed.Add(1)
+		if d.Refused {
+			e.ctr.private.Add(1)
+		} else {
+			e.ctr.notAllowed.Add(1)
+		}
 		return denied(v1.Code_CODE_REFUSED, "refused by the firewall: "+d.Reason)
 	}
 	names, err := e.gw.Authorize(s.pins, dst, uint16(m.DstPort))
@@ -408,9 +412,11 @@ func (cn *conn) connectEgress(id uint32, m *v1.Connect, dst, srcAddr netip.Addr,
 }
 
 // judge is the class firewall's verdict on a flow from a port of the class to
-// the outside. Relay.mu held.
+// the outside. Beyond the class's rules, it refuses every address the gateway
+// never dials, so the firewall holds even if the gateway's own checks do not.
+// Relay.mu held.
 func (e *egressClass) judge(flow firewall.Flow, portID string) firewall.Decision {
-	return e.c.pol.Evaluate(flow, e.c.fwPort(portID), &firewall.Port{ID: "outside", Addr: flow.Dst.Addr()})
+	return e.c.pol.Evaluate(flow, e.c.fwPort(portID), &firewall.Port{ID: "outside", Addr: flow.Dst.Addr(), Refuses: e.gw.Refused})
 }
 
 // destFull reports whether a new stream would take any of the names over the

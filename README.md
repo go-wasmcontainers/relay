@@ -170,7 +170,12 @@ wctr-relay class create lab --require-identity --allow group:students \
 - **The class firewall applies.** A destination outside the class is judged
   as `outside` by the class's security groups: a class whose groups allow no
   egress to tcp 443 reaches nothing. A new isolated class with an allowlist
-  gets that one rule; delete it and egress stops.
+  gets that one rule; delete it and egress stops. No rule, yours or the
+  template's, reaches through the firewall an address of the gateway's deny
+  tables, of the class network or of `--egress-deny`: the firewall refuses
+  them itself, apart from the gateway's own checks. The rule carries no
+  `remote_ip_prefix` (rules only allow, and have one prefix each), so
+  `rule list` does not show this.
 - **SNI must match.** The first TLS record is buffered (at most 16 KiB) and
   its server name must equal the pinned name; missing, mismatched, duplicate,
   split across records, oversize or non-TLS streams are reset and counted.

@@ -153,6 +153,11 @@ type Port struct {
 	Addr         netip.Addr
 	Groups       []string // group ids
 	PortSecurity bool     // false: no filtering at all (teacher only)
+	// Refuses, when set, names why the port never stands for an address: a
+	// flow to such an address is denied whatever the rules allow, port
+	// security or not. The port for the world outside a class uses it, since
+	// rules only allow and cannot carve ranges out of "any remote".
+	Refuses func(netip.Addr) string
 }
 
 // Flow is one L4 flow from Src to Dst.
@@ -171,6 +176,7 @@ type Decision struct {
 	IngressRule string // the rule at the destination that allowed it
 	Log         bool   // one of the matching rules asked for a log line
 	Reason      string // why not, when not
+	Refused     bool   // the rules allowed it, but the destination port Refuses the address
 }
 
 // Policy is the set of groups of one class and the lookups a decision needs.
@@ -227,6 +233,11 @@ func (pol *Policy) oneWay(f Flow, src, dst *Port) Decision {
 			return Decision{Reason: "no ingress rule of " + dst.ID + " allows it"}
 		}
 		d.IngressRule, d.Log = id, d.Log || log
+	}
+	if dst.Refuses != nil {
+		if why := dst.Refuses(f.Dst.Addr()); why != "" {
+			return Decision{Reason: "the destination is out of reach: " + why, Refused: true}
+		}
 	}
 	d.Allowed = true
 	return d
