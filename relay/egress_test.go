@@ -451,6 +451,27 @@ func TestEgressDenyTables(t *testing.T) {
 	}
 }
 
+// A connect the class firewall refuses because the address is out of reach is
+// counted as a private-range denial, not as a destination not allowlisted.
+func TestEgressFirewallRefusalIsCountedPrivate(t *testing.T) {
+	x := newEgEnv(t, relay.EgressLimits{})
+	_, ep := x.person("ann")
+	before := x.state().Counters
+	if _, err := dialRaw(t, ep, netip.MustParseAddr("10.1.2.3"), 443); !errors.Is(err, syscall.ECONNREFUSED) {
+		t.Fatalf("dial: %v", err)
+	}
+	after := x.state().Counters
+	if d := after.DeniedPrivateRange - before.DeniedPrivateRange; d != 1 {
+		t.Errorf("private range denials: %d, want 1", d)
+	}
+	if d := after.DeniedNotAllowlisted - before.DeniedNotAllowlisted; d != 0 {
+		t.Errorf("not-allowlisted denials: %d, want 0", d)
+	}
+	if r := after.LastDeniedReason; !strings.HasPrefix(r, "refused by the firewall: ") {
+		t.Errorf("reason %q: the firewall did not refuse it", r)
+	}
+}
+
 func lastAddr(p netip.Prefix) netip.Addr {
 	b := p.Addr().AsSlice()
 	for i := p.Bits(); i < len(b)*8; i++ {
