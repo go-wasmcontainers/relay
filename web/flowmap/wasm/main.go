@@ -35,6 +35,10 @@ func (t headers) RoundTrip(r *http.Request) (*http.Response, error) {
 	for k, v := range t.h {
 		r.Header.Set(k, v)
 	}
+	// The ticket or session token above must not follow a redirect: the
+	// browser's fetch would take custom headers to another origin. net/http
+	// turns this entry into fetch's "redirect" option and does not send it.
+	r.Header.Set("js.fetch:redirect", "error")
 	return t.base.RoundTrip(r)
 }
 

@@ -127,7 +127,11 @@ func (g *globals) client() (*client, error) {
 			}
 			tr.TLSClientConfig.RootCAs = pool
 		}
-		hc = &http.Client{Transport: bearerRT{base: tr, token: tok}}
+		// bearerRT sets the token on every request it is given, including
+		// the ones a redirect makes (which would otherwise drop it on
+		// another host): follow none.
+		hc = &http.Client{Transport: bearerRT{base: tr, token: tok},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	}
 	c := connect.NewClient(connecthttp.NewTransport(hc, base))
 	return &client{

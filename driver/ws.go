@@ -17,6 +17,12 @@ import (
 // session token. The token travels as a WebSocket subprotocol, so it is
 // checked before the upgrade and never appears in a URL. hc may be nil (in a
 // browser, js/wasm, the browser's WebSocket is used and hc is ignored).
+//
+// No redirect is followed, so the token goes to url and nowhere else: the
+// dial fails on any 3xx. hc is used through a copy whose CheckRedirect is
+// replaced; hc's own CheckRedirect is never called, and hc is not modified. A
+// Transport in hc that follows redirects or re-sends requests on its own is
+// outside this guarantee.
 func DialWebSocket(ctx context.Context, url, token string, hc *http.Client) (*Session, error) {
 	c, _, err := websocket.Dial(ctx, url, dialOptions(hc, []string{frame.Subprotocol, frame.BearerPrefix + token}))
 	if err != nil {
