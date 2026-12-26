@@ -133,7 +133,7 @@ that reason); the CLI uses it, or `--server https://… --token-file FILE`.
 | `firewall` | the Neutron-style model and its evaluation (both ends, remote prefix and group, stateful and stateless, ICMP type and code) |
 | `auth` | session tokens (Ed25519, fixed layout, one algorithm), join codes, DNS labels |
 | `relay` | the core: classes, sessions, ports, addresses, DNS, the stream and datagram broker, credit flow control, connection tracking, revocation, quotas, rate limits, flow log, `Store` (a file now, replicated later) |
-| `driver` | the client an engine uses: `Session`, `Endpoint` with `Listen`, `Dial`, `ListenPacket`, `Resolve` returning `net` types; builds for `js/wasm` |
+| `driver` | the client an engine uses: `Session`, `Endpoint` with `Listen`, `Dial`, `ListenPacket`, `Resolve` returning `net` types; builds for `js/wasm`. Its data-channel dial follows no redirect, so the session token goes only to the URL given |
 | `server` | the WebSocket data plane and the Connect handlers; public and admin handlers; OpenID Connect; pre-authentication limits |
 | `egress` | the outbound gateway's policy: the allowlist, the deny tables, the resolve-and-pin step, the TLS ClientHello check; pure, no sockets |
 | `tlsca` | the internal, name-constrained CA |
@@ -287,9 +287,9 @@ They are an open item.
 
 ## Limitations
 
-- The engine does not use the driver yet (its `NetworkDriver` is the engine's
-  to write); the browser path, the playground served by the relay, join-flow
-  detection and WebTransport are later milestones (M-relay-3 and -4).
+- The engine uses the driver ([`netdriver/relaynet`](https://github.com/go-wasmcontainers/engine/tree/main/netdriver/relaynet));
+  the browser path, the playground served by the relay, join-flow detection
+  and WebTransport are later milestones (M-relay-3 and -4).
 - No ICMP (M-relay-5), no IPv6 (and no IPv6 egress). The flow map has no pause/replay yet (the
   relay keeps the last 1 000 events; the page shows the last 200).
 - One relay per class: high availability (Raft, epoch leases) is M-relay-HA.
