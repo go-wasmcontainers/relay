@@ -346,12 +346,13 @@ func (cn *conn) connectEgress(id uint32, m *v1.Connect, dst, srcAddr netip.Addr,
 	// The class firewall judges the outside like any other destination: an
 	// "outside" port with no port security, so the guest's egress rules
 	// decide (a class that removed them has no way out).
-	if d := e.judge(flow, m.PortId); !d.Allowed {
-		if d.Refused {
-			e.ctr.private.Add(1)
-		} else {
-			e.ctr.notAllowed.Add(1)
-		}
+	d := e.judge(flow, m.PortId)
+	if d.Refused { // out of reach: counted as a private-range denial
+		e.ctr.private.Add(1)
+		return denied(v1.Code_CODE_REFUSED, "refused by the firewall: "+d.Reason)
+	}
+	if !d.Allowed {
+		e.ctr.notAllowed.Add(1)
 		return denied(v1.Code_CODE_REFUSED, "refused by the firewall: "+d.Reason)
 	}
 	names, err := e.gw.Authorize(s.pins, dst, uint16(m.DstPort))
