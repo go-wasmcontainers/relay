@@ -3,6 +3,8 @@
 package driver
 
 import (
+	"errors"
+	"net"
 	"runtime"
 	"slices"
 	"testing"
@@ -89,4 +91,34 @@ func TestResetFollowsClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	sent(t, w, frame.TypeClose, frame.TypeReset)
+}
+
+// Read after Close fails with net.ErrClosed, also once the peer has ended.
+func TestReadAfterCloseIsClosed(t *testing.T) {
+	st := testStream(&wire{})
+	st.onFrame(frame.Frame{Type: frame.TypeClose})
+	_ = st.Close()
+	if _, err := st.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("Read: %v", err)
+	}
+}
+
+// A linger timer that fires as the peer ends, or a second time, adds no RESET.
+func TestLateLingerSendsNothing(t *testing.T) {
+	for name, c := range map[string]struct {
+		before func(*stream)
+		want   []frame.Type
+	}{
+		"peer ended": {func(st *stream) { st.onFrame(frame.Frame{Type: frame.TypeClose}) }, []frame.Type{frame.TypeClose}},
+		"reset sent": {(*stream).abandon, []frame.Type{frame.TypeClose, frame.TypeReset}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := &wire{}
+			st := testStream(w)
+			_ = st.Close()
+			c.before(st)
+			st.abandon()
+			sent(t, w, c.want...)
+		})
+	}
 }
