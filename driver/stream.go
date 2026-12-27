@@ -32,6 +32,11 @@ type stream struct {
 	window   int64
 	accepted chan error // the CONNECT's answer, for a dialled stream
 
+	// sending orders DATA against CLOSE: it is held from the last look at
+	// closedLocal until the chunk is written, and while CLOSE is written, so
+	// that no DATA follows CLOSE. Taken before mu, never by the read loop.
+	sending sync.Mutex
+
 	mu          sync.Mutex
 	notify      chan struct{} // closed and replaced on every state change
 	buf         [][]byte
@@ -203,6 +208,14 @@ func (st *stream) Write(p []byte) (int, error) {
 			}
 			continue
 		}
+		st.mu.Unlock()
+		st.sending.Lock()
+		st.mu.Lock()
+		if st.err != nil || st.closedLocal || st.credit <= 0 {
+			// Changed while we waited for our turn: look again.
+			st.sending.Unlock()
+			continue
+		}
 		n := int64(len(p))
 		if n > st.credit {
 			n = st.credit
@@ -214,6 +227,7 @@ func (st *stream) Write(p []byte) (int, error) {
 		chunk := p[:n]
 		st.mu.Unlock()
 		err := st.s.write(frame.TypeData, st.id, chunk)
+		st.sending.Unlock()
 		st.mu.Lock()
 		if err != nil {
 			return total, err
@@ -238,7 +252,7 @@ func (st *stream) Close() error {
 	}
 	st.wake()
 	st.mu.Unlock()
-	err := st.s.write(frame.TypeClose, st.id, nil)
+	err := st.sendClose()
 	if peerDone {
 		st.s.forget(st.id)
 	}
@@ -254,12 +268,21 @@ func (st *stream) CloseWrite() error {
 	}
 	st.closedLocal = true
 	peerDone := st.peerEOF
+	st.wake() // a Write waiting for credit will send no more
 	st.mu.Unlock()
-	err := st.s.write(frame.TypeClose, st.id, nil)
+	err := st.sendClose()
 	if peerDone {
 		st.s.forget(st.id)
 	}
 	return err
+}
+
+// sendClose writes CLOSE after the chunk being sent, if any. closedLocal is
+// set by then, so no other chunk follows.
+func (st *stream) sendClose() error {
+	st.sending.Lock()
+	defer st.sending.Unlock()
+	return st.s.write(frame.TypeClose, st.id, nil)
 }
 
 func (st *stream) LocalAddr() net.Addr  { return net.TCPAddrFromAddrPort(st.local) }
