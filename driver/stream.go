@@ -43,10 +43,22 @@ type stream struct {
 	unacked     int64 // bytes read by the application, not yet credited back
 	credit      int64 // bytes we may still send
 	peerEOF     bool
-	closedLocal bool
+	closedLocal bool // the write side is closed: CLOSE is sent or being sent
 	err         error
 	rdl, wdl    time.Time
+
+	// How a closed stream ends while the peer's side is still open (see
+	// settle).
+	closed    bool // Close: nothing more is read here
+	sentClose bool // CLOSE is written, so RESET may follow
+	lost      bool // the peer's data was discarded unread
+	over      bool // RESET was sent or received
+	linger    *time.Timer
 }
+
+// lingerTimeout is how long a closed stream waits for a silent peer to end its
+// side before resetting it, as TCP stacks bound FIN-WAIT-2.
+var lingerTimeout = time.Minute
 
 func newStream(s *Session, id uint32) *stream {
 	w := int64(s.welcome.GetLimits().GetStreamWindow())
@@ -86,6 +98,13 @@ func (st *stream) onFrame(f frame.Frame) {
 		st.fail(err)
 	case frame.TypeData:
 		st.mu.Lock()
+		if st.closed {
+			// Nobody will read it: drop it and tell the peer.
+			st.lost = true
+			st.mu.Unlock()
+			st.settle()
+			return
+		}
 		st.buf = append(st.buf, f.Payload)
 		st.wake()
 		st.mu.Unlock()
@@ -99,6 +118,7 @@ func (st *stream) onFrame(f frame.Frame) {
 	case frame.TypeClose:
 		st.mu.Lock()
 		st.peerEOF = true
+		st.stopLinger()
 		st.wake()
 		done := st.closedLocal
 		st.mu.Unlock()
@@ -106,6 +126,10 @@ func (st *stream) onFrame(f frame.Frame) {
 			st.s.forget(st.id)
 		}
 	case frame.TypeReset:
+		st.mu.Lock()
+		st.over = true
+		st.stopLinger()
+		st.mu.Unlock()
 		st.s.forget(st.id)
 		st.reset(syscall.ECONNRESET)
 	}
@@ -162,11 +186,16 @@ func (st *stream) Read(p []byte) (int, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	for len(st.buf) == 0 {
-		if st.err != nil {
-			return 0, st.err
+		if st.closed {
+			return 0, net.ErrClosed
 		}
+		// The peer's end of stream is complete: a RESET that follows it
+		// loses nothing, and fails only writes.
 		if st.peerEOF {
 			return 0, io.EOF
+		}
+		if st.err != nil {
+			return 0, st.err
 		}
 		if err := st.wait(st.rdl); err != nil {
 			return 0, err
@@ -238,25 +267,71 @@ func (st *stream) Write(p []byte) (int, error) {
 	return total, nil
 }
 
-// Close sends CLOSE: this side sends no more. Reading after it fails.
+// Close sends CLOSE, unless CloseWrite did: this side sends no more. Reading
+// after it fails. A peer that goes on writing, or does not end its side within
+// lingerTimeout, is sent RESET: the half-duplex close of RFC 1122, 4.2.2.13.
 func (st *stream) Close() error {
 	st.mu.Lock()
-	if st.closedLocal {
+	if st.closedLocal && st.closed {
 		st.mu.Unlock()
 		return nil
 	}
-	st.closedLocal = true
+	halfClosed := st.closedLocal
+	st.closedLocal, st.closed = true, true
 	peerDone := st.peerEOF
 	if st.err == nil {
 		st.err = net.ErrClosed
 	}
+	st.lost = len(st.buf) > 0
+	st.buf = nil
 	st.wake()
 	st.mu.Unlock()
-	err := st.sendClose()
+	var err error
+	if !halfClosed {
+		err = st.sendClose()
+	}
 	if peerDone {
 		st.s.forget(st.id)
 	}
+	st.settle()
 	return err
+}
+
+// settle arranges the end of a stream that this side closed and the peer has
+// not: at once if the peer's data was discarded, else after lingerTimeout.
+// Never before CLOSE is written, so RESET overtakes no accepted data.
+func (st *stream) settle() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.closed || !st.sentClose || st.peerEOF || st.over {
+		return
+	}
+	if st.lost {
+		go st.abandon() // the caller may be the read loop, which must not write
+	} else if st.linger == nil {
+		st.linger = time.AfterFunc(lingerTimeout, st.abandon)
+	}
+}
+
+// abandon releases the stream with a RESET, once.
+func (st *stream) abandon() {
+	st.mu.Lock()
+	done := st.peerEOF || st.over
+	st.over = true
+	st.stopLinger()
+	st.mu.Unlock()
+	if done {
+		return
+	}
+	st.s.forget(st.id)
+	_ = st.s.write(frame.TypeReset, st.id, nil)
+}
+
+// stopLinger drops the pending RESET. st.mu held.
+func (st *stream) stopLinger() {
+	if st.linger != nil {
+		st.linger.Stop()
+	}
 }
 
 // CloseWrite half-closes: the peer reads EOF, this side can still read.
@@ -281,8 +356,13 @@ func (st *stream) CloseWrite() error {
 // set by then, so no other chunk follows.
 func (st *stream) sendClose() error {
 	st.sending.Lock()
-	defer st.sending.Unlock()
-	return st.s.write(frame.TypeClose, st.id, nil)
+	err := st.s.write(frame.TypeClose, st.id, nil)
+	st.sending.Unlock()
+	st.mu.Lock()
+	st.sentClose = true
+	st.mu.Unlock()
+	st.settle() // a Close that ran meanwhile waits for this
+	return err
 }
 
 func (st *stream) LocalAddr() net.Addr  { return net.TCPAddrFromAddrPort(st.local) }

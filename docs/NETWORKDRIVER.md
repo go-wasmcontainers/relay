@@ -76,7 +76,10 @@ Every refusal unwraps to a `syscall.Errno`, which the host function returns:
 - Streams are flow-controlled end to end (64 KiB window per direction): a
   container that stops reading slows its peer, it does not fill memory.
 - `Close` on a stream sends a close (the peer reads EOF); `CloseWrite`
-  half-closes.
+  half-closes. Once the peer's end of stream has arrived, `Read` returns what
+  is left and then EOF, even if the stream is reset afterwards.
+- After `Close`, a peer that still sends, or does not end its side within a
+  minute, is reset (RFC 1122, 4.2.2.13): its writes fail with `ECONNRESET`.
 - UDP datagrams are at most 8 KiB; a full receive queue (256 datagrams)
   drops, as a socket buffer would.
 - A reconnect of the same session (page reload) keeps every address; open
