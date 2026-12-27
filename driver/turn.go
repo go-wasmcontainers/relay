@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,9 +22,12 @@ import (
 // channel holding one value, so that waiting for it can end: with the
 // session, with a context, or with a deadline.
 
-// closeGrace is how long a Close waits for its message to be written. Past
-// that it returns, and the message goes out in its turn if the session lasts.
-var closeGrace = 250 * time.Millisecond
+// stallGrace tells a stalled link from a slow one. A Close waits for its
+// message to be written for as long as messages are being written; once none
+// has been for stallGrace (and at most twice that), it gives the wait up. The
+// message stays in the queue. A message holds at most frame.MaxPayload, 16 KiB:
+// a link carrying 8 KiB a second or more is never taken for a stalled one.
+var stallGrace = 2 * time.Second
 
 var errCanceled = errors.New("canceled")
 
@@ -52,7 +56,9 @@ func (s *Session) put(b []byte) error {
 		return err
 	}
 	// A write on a closed WebSocket reports the server's close reason.
-	return scrub.Error(s.t.WriteMessage(s.ctx, b), s.sentSecrets()...)
+	err := s.t.WriteMessage(s.ctx, b)
+	s.written.Add(1)
+	return scrub.Error(err, s.sentSecrets()...)
 }
 
 // writeContext writes a message, waiting no longer than ctx allows. A write
@@ -101,70 +107,105 @@ func (s *Session) reset(id uint32) {
 	go s.write(frame.TypeReset, id, nil)
 }
 
-// flushGrace is how long Session.Close waits for the messages that other Closes
-// left to be written. A peer that reads slowly gets them; one that stopped
-// reading holds the session's end up no longer than this.
-var flushGrace = time.Second
-
-// flush waits until no message of soon is left to write, the session has ended,
-// or flushGrace has passed.
-func (s *Session) flush() {
-	s.mu.Lock()
-	if s.leaving == 0 {
-		s.mu.Unlock()
-		return
+// await waits for done, which is closed once a queued message is written. It
+// gives up, returning false, when gone closes or the link stalls (see
+// stallGrace). What it learns of a stall serves the next waiter: until a write
+// completes, there is nothing to wait for.
+func (s *Session) await(done, gone <-chan struct{}) bool {
+	if fired(done) {
+		return true
 	}
-	if s.left == nil {
-		s.left = make(chan struct{})
-	}
-	left := s.left
-	s.mu.Unlock()
-	t := time.NewTimer(flushGrace)
-	defer t.Stop()
-	select {
-	case <-left:
-	case <-s.done:
-	case <-t.C:
+	t := timers.Get().(*time.Timer)
+	defer func() {
+		t.Stop()
+		timers.Put(t)
+	}()
+	for {
+		n := s.written.Load()
+		if s.stuck.Load() == n+1 {
+			return false
+		}
+		t.Reset(stallGrace)
+		select {
+		case <-done:
+			return true
+		case <-gone:
+			return false
+		case <-t.C:
+		}
+		if s.written.Load() == n {
+			s.stuck.Store(n + 1)
+			return false
+		}
 	}
 }
 
-// soon runs send and returns its error, or nil once closeGrace has passed,
-// leaving send to finish.
-func (s *Session) soon(send func() error) error {
+var timers = sync.Pool{New: func() any { return time.NewTimer(time.Hour) }}
+
+// queued is what closes as each message of soon that is still to be written
+// gets written.
+func (s *Session) queued() []chan struct{} {
 	s.mu.Lock()
-	s.leaving++
-	s.mu.Unlock()
-	sent := make(chan error, 1)
-	go func() {
-		err := send()
-		s.mu.Lock()
-		s.leaving--
-		if s.leaving == 0 && s.left != nil {
-			close(s.left)
-			s.left = nil
+	defer s.mu.Unlock()
+	var out []chan struct{}
+	for done := range s.leaving {
+		out = append(out, done)
+	}
+	return out
+}
+
+// flush waits for the messages that Closes left to be written, unless the
+// session ends or the link stalls.
+func (s *Session) flush() {
+	for _, done := range s.queued() {
+		if !s.await(done, s.done) {
+			return
 		}
+	}
+}
+
+// soon runs send, which writes a message, and returns its error. On a stalled
+// link it returns nil, leaving send to finish.
+func (s *Session) soon(send func() error) error {
+	done := make(chan struct{})
+	s.mu.Lock()
+	if s.leaving == nil {
+		s.leaving = map[chan struct{}]bool{}
+	}
+	s.leaving[done] = true
+	s.mu.Unlock()
+	var err error
+	go func() {
+		err = send()
+		s.mu.Lock()
+		delete(s.leaving, done)
 		s.mu.Unlock()
-		sent <- err
+		close(done)
 	}()
-	t := time.NewTimer(closeGrace)
-	defer t.Stop()
-	select {
-	case err := <-sent:
-		return err
-	case <-t.C:
+	if !s.await(done, nil) {
 		return nil
 	}
+	return err
 }
 
-// farewell sends a message that gives something up (a port, an address),
-// waiting no longer than closeGrace. While one is still to be written, pending
-// keeps further calls from adding another behind it.
+// farewell sends a message that gives something up (a port, an address), as
+// soon does. It goes after every message of soon queued before it: a DETACH
+// does not overtake the data and CLOSE of a stream closed before it. While one
+// is still to be written, pending keeps further calls from adding another
+// behind it.
 func (s *Session) farewell(pending *atomic.Bool, t frame.Type, m proto.Message) error {
 	if !pending.CompareAndSwap(false, true) {
 		return nil
 	}
+	before := s.queued()
 	return s.soon(func() error {
 		defer pending.Store(false)
+		for _, done := range before {
+			select {
+			case <-done:
+			case <-s.done:
+			}
+		}
 		return s.writeMsg(t, 0, m)
 	})
 }

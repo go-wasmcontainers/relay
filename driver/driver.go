@@ -56,8 +56,10 @@ type Session struct {
 	err       error
 	done      chan struct{}
 	goAway    *v1.Result
-	leaving   int           // messages of soon still to be written
-	left      chan struct{} // closes when there are none, once asked for
+	leaving   map[chan struct{}]bool // the messages of soon still to be written
+
+	written atomic.Uint64 // messages written, or given up by the transport
+	stuck   atomic.Uint64 // written+1 when a waiter found the link stalled
 
 	smu     sync.Mutex
 	secrets []string // the tokens sent to the relay, kept out of errors
@@ -131,8 +133,9 @@ func (s *Session) Err() error {
 	return s.err
 }
 
-// Close ends the session. A stream or listener closed just before may still have
-// its message to write: Close lets those go out first, for flushGrace at most.
+// Close ends the session. A stream, listener or endpoint closed before may still
+// have its message to write, if the link was stalled then: Close lets those go
+// out first, for as long as messages are being written (see stallGrace).
 func (s *Session) Close() error {
 	s.flush()
 	s.fail(errors.New("session closed"))

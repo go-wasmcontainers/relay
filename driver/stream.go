@@ -298,7 +298,9 @@ func (st *stream) Write(p []byte) (int, error) {
 }
 
 // Close sends CLOSE, unless CloseWrite did: this side sends no more. Reading
-// after it fails. A peer in the class network that goes on writing, or does not
+// after it fails. It returns once CLOSE is written, after the data already
+// queued, or, on a stalled link (see stallGrace), with nil and CLOSE still
+// queued: it is lost only if the session ends first. A peer in the class network that goes on writing, or does not
 // end its side within lingerTimeout, is sent RESET: the half-duplex close of
 // RFC 1122, 4.2.2.13. A connection to the outside is not reset.
 func (st *stream) Close() error {
@@ -321,7 +323,7 @@ func (st *stream) Close() error {
 	return st.closeWith(peerDone)
 }
 
-// closeWith sends CLOSE, without keeping the caller longer than closeGrace.
+// closeWith sends CLOSE, without keeping the caller on a stalled link.
 func (st *stream) closeWith(peerDone bool) error {
 	return st.s.soon(func() error {
 		err := st.sendClose()

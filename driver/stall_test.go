@@ -5,6 +5,7 @@ package driver
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/netip"
@@ -213,6 +214,7 @@ func occupy(t *testing.T, p *far, s *Session) {
 }
 
 func TestStreamCloseDoesNotWaitForAStalledWrite(t *testing.T) {
+	stallAfter(t, 200*time.Millisecond)
 	for name, end := range map[string]func(net.Conn) error{
 		"Close":      net.Conn.Close,
 		"CloseWrite": func(c net.Conn) error { return c.(interface{ CloseWrite() error }).CloseWrite() },
@@ -238,6 +240,7 @@ func TestStreamCloseDoesNotWaitForAStalledWrite(t *testing.T) {
 }
 
 func TestPortCloseDoesNotWaitForAStalledWrite(t *testing.T) {
+	stallAfter(t, 200*time.Millisecond)
 	ctx := context.Background()
 	for name, c := range map[string]struct {
 		open func(*Endpoint) (func() error, error)
@@ -398,6 +401,7 @@ func TestWriteDeadlineEndsAWaitForTheTurn(t *testing.T) {
 // A Transport whose WriteMessage never returns: ending the session still ends
 // every wait for a turn.
 func TestSessionCloseEndsEveryWait(t *testing.T) {
+	stallAfter(t, 200*time.Millisecond)
 	p, s, e := newFar(t)
 	a, b := dialPeer(t, e), dialPeer(t, e)
 	occupy(t, p, s)
@@ -429,9 +433,8 @@ func TestSessionCloseEndsEveryWait(t *testing.T) {
 	}
 }
 
-// A peer that reads slowly, with several writers queued: Close returns before
-// the queue drains, and every accepted byte goes out before its stream's
-// CLOSE.
+// A peer that reads slowly, with several writers queued: Close waits for its
+// CLOSE, and every accepted byte goes out before its stream's CLOSE.
 func TestSlowPeerLosesNothingAtClose(t *testing.T) {
 	p, _, e := newFar(t)
 	var conns []net.Conn
@@ -451,16 +454,11 @@ func TestSlowPeerLosesNothingAtClose(t *testing.T) {
 		}()
 	}
 	time.Sleep(20 * time.Millisecond)
-	start := time.Now()
 	var closed sync.WaitGroup
 	for _, c := range conns {
 		closed.Go(func() { _ = c.Close() })
 	}
 	closed.Wait()
-	// Sixteen messages of 100 ms each are queued or about to be.
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("Close took %v", d)
-	}
 	accepted := map[uint32]int{}
 	for range conns {
 		got := <-totals
@@ -660,33 +658,20 @@ func TestAWakeUpDoesNotLoseThePlaceInTheQueue(t *testing.T) {
 	}
 }
 
-// A connection closed just before its session, on a link slower than
-// closeGrace, still gets its CLOSE out.
-func TestSessionCloseLetsAPendingCloseGoOut(t *testing.T) {
-	p, s, e := newFar(t)
-	c := dialPeer(t, e)
-	p.set(func() { p.delay = closeGrace + 150*time.Millisecond })
-	if err := c.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := within(t, "Session.Close", s.Close); err != nil {
-		t.Fatal(err)
-	}
-	if got, want := p.sentTypes(), []frame.Type{frame.TypeConnect, frame.TypeClose}; !slices.Equal(got, want) {
-		t.Errorf("sent %v by the time Session.Close returned, want %v", got, want)
-	}
+// stallAfter shortens stallGrace for the test. Call it before newFar.
+func stallAfter(t *testing.T, d time.Duration) {
+	t.Helper()
+	was := stallGrace
+	stallGrace = d
+	t.Cleanup(func() { stallGrace = was })
 }
 
-// On a peer that stopped reading, Session.Close gives the pending close up after
-// flushGrace, and at once if the session fails meanwhile.
+// On a peer that stopped reading, Session.Close gives the pending close up, and
+// at once if the session fails meanwhile.
 func TestSessionCloseDoesNotWaitForAStalledPeer(t *testing.T) {
 	for name, fails := range map[string]bool{"stalled": false, "stalled, then lost": true} {
 		t.Run(name, func(t *testing.T) {
-			if fails {
-				was := flushGrace
-				flushGrace = time.Hour
-				t.Cleanup(func() { flushGrace = was })
-			}
+			stallAfter(t, 100*time.Millisecond)
 			p, s, e := newFar(t)
 			c := dialPeer(t, e)
 			p.stop()
@@ -695,6 +680,8 @@ func TestSessionCloseDoesNotWaitForAStalledPeer(t *testing.T) {
 			}
 			p.waitBlocked(t, 1)
 			if fails {
+				stallGrace = time.Hour
+				s.stuck.Store(0)
 				time.AfterFunc(100*time.Millisecond, func() { close(p.in) })
 			}
 			if err := within(t, "Session.Close", s.Close); err != nil {
@@ -702,4 +689,214 @@ func TestSessionCloseDoesNotWaitForAStalledPeer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Only the first to find the link stalled waits to find it out.
+func TestOneWaitFindsAStalledLink(t *testing.T) {
+	stallAfter(t, 500*time.Millisecond)
+	p, s, e := newFar(t)
+	var conns []net.Conn
+	for range 6 {
+		conns = append(conns, dialPeer(t, e))
+	}
+	occupy(t, p, s)
+	start := time.Now()
+	for _, c := range conns {
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.Detach(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("eight closes took %v", d)
+	}
+}
+
+// Once messages are written again, a Close waits for its own again.
+func TestAResumedLinkIsWaitedForAgain(t *testing.T) {
+	stallAfter(t, 200*time.Millisecond)
+	p, s, e := newFar(t)
+	a, b := dialPeer(t, e), dialPeer(t, e)
+	occupy(t, p, s)
+	if err := a.Close(); err != nil {
+		t.Fatal(err)
+	}
+	p.resume()
+	p.waitSent(t, frame.TypeConnect, frame.TypeConnect, frame.TypeReauth, frame.TypeClose)
+	p.set(func() { p.delay = 50 * time.Millisecond })
+	if err := b.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := p.wire(b.(*stream).id), []string{"CLOSE"}; !slices.Equal(got, want) {
+		t.Errorf("sent %v by the time Close returned, want %v", got, want)
+	}
+}
+
+// A port given up twice, one after the other, is given up twice on the wire:
+// only a message still to be written keeps another from being added.
+func TestASecondDetachIsSentOnceTheFirstIsWritten(t *testing.T) {
+	p, _, e := newFar(t)
+	for range 2 {
+		if err := e.Detach(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p.waitSent(t, frame.TypeDetach, frame.TypeDetach)
+}
+
+// Credit taken for a chunk that was not sent is announced to the writers, and
+// the stream stays writable.
+func TestCreditReturnedByAWriteThatGaveUp(t *testing.T) {
+	p, s, e := newFar(t)
+	c := dialPeer(t, e)
+	st := c.(*stream)
+	occupy(t, p, s)
+	_ = c.SetWriteDeadline(time.Now().Add(100 * time.Millisecond))
+	st.mu.Lock()
+	changed := st.notify
+	st.mu.Unlock()
+	if _, err := c.Write([]byte("data")); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("Write = %v", err)
+	}
+	if !fired(changed) {
+		t.Error("the writers were not woken")
+	}
+	_ = c.SetWriteDeadline(time.Time{})
+	p.resume()
+	if err := within(t, "a later Write", func() error { _, err := c.Write([]byte("more")); return err }); err != nil {
+		t.Errorf("a later Write = %v", err)
+	}
+}
+
+// A CLOSE waiting behind a Write that the transport never gives back ends with
+// the session.
+func TestSessionEndReleasesAQueuedClose(t *testing.T) {
+	stallAfter(t, 100*time.Millisecond)
+	p, s, e := newFar(t)
+	c := dialPeer(t, e)
+	p.stop()
+	t.Cleanup(p.resume)
+	go func() { _, _ = c.Write([]byte("data")) }()
+	p.waitBlocked(t, 1)
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for until := time.Now().Add(promptly); len(s.queued()) != 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("CLOSE still queued on an ended session")
+		}
+	}
+}
+
+// wire is what was written, in order, as "TYPE" or "TYPE:bytes" for DATA of
+// stream id. What other streams sent is left out.
+func (p *far) wire(id uint32) (out []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, f := range p.got {
+		switch {
+		case f.Type == frame.TypeData && f.Stream == id:
+			out = append(out, fmt.Sprintf("DATA:%d", len(f.Payload)))
+		case f.Type == frame.TypeClose && f.Stream == id:
+			out = append(out, "CLOSE")
+		case f.Type == frame.TypeDetach:
+			out = append(out, "DETACH")
+		}
+	}
+	return out
+}
+
+// Close, then Detach, as an engine does when a container ends, on a link busy
+// with another stream: the Write still waiting is delivered, then its CLOSE,
+// then the DETACH.
+func TestCloseThenDetachOnABusyLink(t *testing.T) {
+	for name, woken := range map[string]bool{"asleep": false, "woken once": true} {
+		t.Run(name, func(t *testing.T) {
+			p, _, e := newFar(t)
+			other, c := dialPeer(t, e), dialPeer(t, e)
+			p.set(func() { p.delay = 400 * time.Millisecond })
+			busy := make(chan struct{})
+			go func() { defer close(busy); _, _ = other.Write([]byte("busy")) }()
+			time.Sleep(20 * time.Millisecond)
+			wrote := make(chan written, 1)
+			go func() {
+				n, err := c.Write(make([]byte, 1000))
+				wrote <- written{n, err}
+			}()
+			time.Sleep(20 * time.Millisecond)
+			if woken {
+				_ = c.SetWriteDeadline(time.Now().Add(time.Hour))
+				time.Sleep(20 * time.Millisecond)
+			}
+			if err := c.Close(); err != nil {
+				t.Errorf("Close = %v", err)
+			}
+			if err := e.Detach(); err != nil {
+				t.Errorf("Detach = %v", err)
+			}
+			if r := result(t, wrote); r.n != 1000 || r.err != nil {
+				t.Errorf("Write = %d, %v", r.n, r.err)
+			}
+			<-busy
+			p.waitSent(t, frame.TypeConnect, frame.TypeConnect, frame.TypeData, frame.TypeData, frame.TypeClose, frame.TypeDetach)
+			if got, want := p.wire(c.(*stream).id), []string{"DATA:1000", "CLOSE", "DETACH"}; !slices.Equal(got, want) {
+				t.Errorf("sent %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// Close, then Session.Close, on a link that takes long for each message but
+// does carry them: the data and the CLOSE are on their way when Session.Close
+// returns.
+func TestCloseThenSessionCloseOnASlowLink(t *testing.T) {
+	p, s, e := newFar(t)
+	c := dialPeer(t, e)
+	p.set(func() { p.delay = 1500 * time.Millisecond })
+	if _, err := c.Write([]byte("data")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := p.wire(c.(*stream).id), []string{"DATA:4", "CLOSE"}; !slices.Equal(got, want) {
+		t.Errorf("sent %v by the time Session.Close returned, want %v", got, want)
+	}
+}
+
+// A Close that gave the link up leaves its CLOSE to be written: a Detach that
+// follows does not get ahead of it, nor of the data before it.
+func TestDetachAfterAGivenUpCloseKeepsTheOrder(t *testing.T) {
+	stallAfter(t, 200*time.Millisecond)
+	p, s, e := newFar(t)
+	c := dialPeer(t, e)
+	occupy(t, p, s)
+	wrote := make(chan written, 1)
+	go func() {
+		n, err := c.Write([]byte("data"))
+		wrote <- written{n, err}
+	}()
+	time.Sleep(20 * time.Millisecond)
+	if err := c.Close(); err != nil {
+		t.Errorf("Close = %v", err)
+	}
+	if err := e.Detach(); err != nil {
+		t.Errorf("Detach = %v", err)
+	}
+	p.resume()
+	if r := result(t, wrote); r.n != 4 || r.err != nil {
+		t.Errorf("Write = %d, %v", r.n, r.err)
+	}
+	p.waitSent(t, frame.TypeConnect, frame.TypeReauth, frame.TypeData, frame.TypeClose, frame.TypeDetach)
 }
