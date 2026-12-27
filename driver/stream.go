@@ -472,14 +472,8 @@ func (e *Endpoint) Dial(ctx context.Context, network string, addr netip.AddrPort
 	st.outside = s.outside(addr.Addr())
 	s.streams[id] = st
 	s.mu.Unlock()
-	// The RESET for a given-up CONNECT takes its own turn: the caller does not
-	// wait for it.
-	giveUp := func() { go s.write(frame.TypeReset, id, nil) }
-	if handed, err := s.writeContext(ctx, frame.TypeConnect, id, &v1.Connect{PortId: e.port.Id, DstIp: addr.Addr().String(), DstPort: uint32(addr.Port())}); err != nil {
+	if err := s.connect(ctx, id, &v1.Connect{PortId: e.port.Id, DstIp: addr.Addr().String(), DstPort: uint32(addr.Port())}); err != nil {
 		s.forget(id)
-		if handed && ctx.Err() != nil {
-			giveUp()
-		}
 		return nil, err
 	}
 	select {
@@ -490,7 +484,7 @@ func (e *Endpoint) Dial(ctx context.Context, network string, addr netip.AddrPort
 		return st, nil
 	case <-ctx.Done():
 		s.forget(id)
-		giveUp()
+		s.reset(id)
 		return nil, ctx.Err()
 	case <-s.done:
 		return nil, s.Err()

@@ -282,12 +282,23 @@ func dialFor(t *testing.T, e *Endpoint, d time.Duration) error {
 	})
 }
 
+// noStreams asserts that a Dial which failed has let its stream go.
+func noStreams(t *testing.T, s *Session) {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := len(s.streams); n != 0 {
+		t.Errorf("%d streams left", n)
+	}
+}
+
 func TestContextEndsAWaitForTheTurn(t *testing.T) {
 	p, s, e := newFar(t)
 	occupy(t, p, s)
 	if err := dialFor(t, e, 20*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Dial = %v", err)
 	}
+	noStreams(t, s)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
 	if err := within(t, "Attach", func() error { _, err := s.Attach(ctx, "d"); return err }); !errors.Is(err, context.DeadlineExceeded) {
@@ -299,11 +310,12 @@ func TestContextEndsAWaitForTheTurn(t *testing.T) {
 }
 
 func TestContextEndsADialWhoseConnectIsStalled(t *testing.T) {
-	p, _, e := newFar(t)
+	p, s, e := newFar(t)
 	p.stop()
 	if err := dialFor(t, e, 20*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Dial = %v", err)
 	}
+	noStreams(t, s)
 	p.resume()
 	p.waitSent(t, frame.TypeConnect, frame.TypeReset)
 }
@@ -326,6 +338,7 @@ func TestContextEndsADialWhoseResetIsStalled(t *testing.T) {
 	if err := within(t, "Dial", func() error { return <-dialled }); !errors.Is(err, context.Canceled) {
 		t.Errorf("Dial = %v", err)
 	}
+	noStreams(t, s)
 	p.resume()
 	p.waitSent(t, frame.TypeConnect, frame.TypeReauth, frame.TypeReset)
 }

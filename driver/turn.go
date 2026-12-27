@@ -12,6 +12,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/go-wasmcontainers/relay/frame"
+	v1 "github.com/go-wasmcontainers/relay/gen/relayv1"
 	"github.com/go-wasmcontainers/relay/internal/scrub"
 )
 
@@ -55,9 +56,9 @@ func (s *Session) put(b []byte) error {
 }
 
 // writeContext writes a message, waiting no longer than ctx allows. A write
-// that has started is left to finish: handed says that it has, so the message
-// may reach the relay although ctx ended.
-func (s *Session) writeContext(ctx context.Context, t frame.Type, id uint32, m proto.Message) (handed bool, err error) {
+// that has started is left to finish: abandoned says that one was, so the
+// message may reach the relay although ctx ended.
+func (s *Session) writeContext(ctx context.Context, t frame.Type, id uint32, m proto.Message) (abandoned bool, err error) {
 	p, err := proto.Marshal(m)
 	if err != nil {
 		return false, err
@@ -73,16 +74,31 @@ func (s *Session) writeContext(ctx context.Context, t frame.Type, id uint32, m p
 		return false, err
 	}
 	if ctx.Done() == nil {
-		return true, s.put(b)
+		return false, s.put(b)
 	}
 	written := make(chan error, 1)
 	go func() { written <- s.put(b) }()
 	select {
 	case err := <-written:
-		return true, err
+		return false, err
 	case <-ctx.Done():
 		return true, ctx.Err()
 	}
+}
+
+// connect writes the CONNECT of stream id, waiting no longer than ctx allows.
+// One left to finish is taken back by a RESET, which follows it.
+func (s *Session) connect(ctx context.Context, id uint32, c *v1.Connect) error {
+	abandoned, err := s.writeContext(ctx, frame.TypeConnect, id, c)
+	if abandoned {
+		s.reset(id)
+	}
+	return err
+}
+
+// reset gives stream id up, without waiting for the RESET to be written.
+func (s *Session) reset(id uint32) {
+	go s.write(frame.TypeReset, id, nil)
 }
 
 // soon runs send and returns its error, or nil once closeGrace has passed,
