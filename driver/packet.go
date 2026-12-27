@@ -116,8 +116,12 @@ func (e *Endpoint) ListenPacket(ctx context.Context, network string, port uint16
 	}
 	pc := &PacketConn{e: e, key: lkey{e.port.Id, p, n}, addr: netip.AddrPortFrom(e.addr, uint16(n)), q: newDgramQueue()}
 	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	// The session may have ended since the relay answered.
+	if e.s.err != nil {
+		return nil, e.s.err
+	}
 	e.s.packets[pc.key] = pc
-	e.s.mu.Unlock()
 	return pc, nil
 }
 
@@ -204,12 +208,15 @@ type udpConn struct {
 	q      *dgramQueue
 }
 
-func (e *Endpoint) dialUDP(to netip.AddrPort) *udpConn {
+func (e *Endpoint) dialUDP(to netip.AddrPort) (*udpConn, error) {
 	u := &udpConn{e: e, remote: to, q: newDgramQueue()}
 	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	if e.s.err != nil {
+		return nil, e.s.err
+	}
 	e.s.dialed[e.port.Id] = append(e.s.dialed[e.port.Id], u)
-	e.s.mu.Unlock()
-	return u
+	return u, nil
 }
 
 func (u *udpConn) Read(p []byte) (int, error) {
