@@ -233,3 +233,57 @@ func TestAnotherNameDoesNotWaitForADetach(t *testing.T) {
 	}
 	p.wantNamed(t, "CLOSE", "ATTACH d", "DETACH")
 }
+
+// queueClose queues a close that writes nothing until release closes: what is
+// taken back after it waits for it, with the turn to write free.
+func queueClose(t *testing.T, s *Session, release <-chan struct{}) {
+	t.Helper()
+	if err := s.soon(func() error { <-release; return nil }); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A close queued before a Detach or a Listener.Close holds the removal back
+// although no write holds the turn: a request for the same name whose context
+// has ended still sends nothing ahead of it.
+func TestAnEndedContextSendsNothingAheadOfARemoval(t *testing.T) {
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, c := range map[string]struct {
+		remove func(t *testing.T, s *Session, e *Endpoint, release <-chan struct{}) (again func() error)
+		before []string
+		after  []string
+	}{
+		"attach": {func(t *testing.T, s *Session, e *Endpoint, release <-chan struct{}) func() error {
+			queueClose(t, s, release)
+			if err := e.Detach(); err != nil {
+				t.Fatal(err)
+			}
+			return func() error { _, err := s.Attach(ended, "c"); return err }
+		}, nil, []string{"DETACH"}},
+		"listen": {func(t *testing.T, s *Session, e *Endpoint, release <-chan struct{}) func() error {
+			l, err := e.Listen(context.Background(), "tcp", 80)
+			if err != nil {
+				t.Fatal(err)
+			}
+			queueClose(t, s, release)
+			if err := l.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return func() error { _, err := e.Listen(ended, "tcp", 80); return err }
+		}, []string{"LISTEN"}, []string{"LISTEN", "UNLISTEN"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stallAfter(t, 20*time.Millisecond)
+			p, s, e := newFar(t)
+			release := make(chan struct{})
+			again := c.remove(t, s, e, release)
+			if err := within(t, name, again); !errors.Is(err, context.Canceled) {
+				t.Errorf("%s = %v", name, err)
+			}
+			p.wantNamed(t, c.before...)
+			close(release)
+			p.wantNamed(t, c.after...)
+		})
+	}
+}
