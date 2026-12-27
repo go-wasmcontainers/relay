@@ -97,6 +97,24 @@ func TestServerErrorsDoNotEchoAdminToken(t *testing.T) {
 	}
 }
 
+// An IPv6 zone takes any text, so the text check alone reads each of these as
+// ::1. Only the parsed URL sees the user name, or the host.
+func TestIsLoopbackURLBehindAZone(t *testing.T) {
+	for _, u := range []string{
+		"http://::1%25@127.0.0.1",
+		"http://::1%25@evil.example",
+	} {
+		if isLoopbackURL(u) {
+			t.Errorf("isLoopbackURL(%q) = true: it has a user name", u)
+		}
+	}
+	// A lenient url.Parse reads "::1%" as the host here, which is no address.
+	t.Setenv("GODEBUG", "urlstrictcolons=0")
+	if u := "http://::1%25:80#x"; isLoopbackURL(u) {
+		t.Errorf("isLoopbackURL(%q) = true: its host is not an address", u)
+	}
+}
+
 func TestIsLoopbackURL(t *testing.T) {
 	for u, want := range map[string]bool{
 		"http://127.0.0.1":        true,
