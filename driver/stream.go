@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-wasmcontainers/relay/frame"
 	v1 "github.com/go-wasmcontainers/relay/gen/relayv1"
+	"github.com/go-wasmcontainers/relay/internal/scrub"
 )
 
 // stream is one TCP-like connection through the relay. It implements
@@ -70,6 +71,7 @@ func (st *stream) onFrame(f frame.Frame) {
 	case frame.TypeRefuse:
 		var r v1.Result
 		_ = proto.Unmarshal(f.Payload, &r)
+		r.Message = scrub.String(r.Message, st.s.sentSecrets()...)
 		err := resultError(&r)
 		st.s.forget(st.id)
 		select {
