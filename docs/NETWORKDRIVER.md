@@ -78,8 +78,18 @@ Every refusal unwraps to a `syscall.Errno`, which the host function returns:
 - `Close` on a stream sends a close (the peer reads EOF); `CloseWrite`
   half-closes. Once the peer's end of stream has arrived, `Read` returns what
   is left and then EOF, even if the stream is reset afterwards.
-- After `Close`, a peer that still sends, or does not end its side within a
-  minute, is reset (RFC 1122, 4.2.2.13): its writes fail with `ECONNRESET`.
+- After `Close`, a peer in the class network that still sends, or does not end
+  its side within a minute, is reset (RFC 1122, 4.2.2.13): its writes fail with
+  `ECONNRESET`. It still reads everything sent before `Close` (a v0.4.10 driver
+  then gets `ECONNRESET` where a newer one gets EOF).
+- A connection to the outside (an address beyond `Welcome.network.cidr`) is
+  never reset by `Close`: the gateway drops what it has not yet written outside
+  when a stream is reset. The stream ends when the outside closes, or by the
+  gateway's idle (5 min) or lifetime (1 h) limit, and counts against the stream
+  limits until then.
+- `Close` returning does not mean the data has arrived. Data accepted by
+  `Write` can still be lost if the session is lost, or, to the outside, if the
+  outside resets or a gateway limit ends the stream first.
 - UDP datagrams are at most 8 KiB; a full receive queue (256 datagrams)
   drops, as a socket buffer would.
 - A reconnect of the same session (page reload) keeps every address; open

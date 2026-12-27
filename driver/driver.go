@@ -156,6 +156,7 @@ func (s *Session) fail(err error) {
 	s.cancel()
 	s.t.Close(err.Error())
 	for _, st := range streams {
+		st.drop()
 		st.reset(syscall.ECONNRESET)
 	}
 	for _, l := range ls {

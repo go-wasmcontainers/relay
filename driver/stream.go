@@ -54,6 +54,7 @@ type stream struct {
 	lost      bool // the peer's data was discarded unread
 	over      bool // RESET was sent or received
 	linger    *time.Timer
+	outside   bool // dialled beyond the class network, through the gateway
 }
 
 // lingerTimeout is how long a closed stream waits for a silent peer to end its
@@ -268,8 +269,9 @@ func (st *stream) Write(p []byte) (int, error) {
 }
 
 // Close sends CLOSE, unless CloseWrite did: this side sends no more. Reading
-// after it fails. A peer that goes on writing, or does not end its side within
-// lingerTimeout, is sent RESET: the half-duplex close of RFC 1122, 4.2.2.13.
+// after it fails. A peer in the class network that goes on writing, or does not
+// end its side within lingerTimeout, is sent RESET: the half-duplex close of
+// RFC 1122, 4.2.2.13. A connection to the outside is not reset.
 func (st *stream) Close() error {
 	st.mu.Lock()
 	if st.closedLocal && !st.closed {
@@ -307,11 +309,17 @@ func (st *stream) endReading() {
 
 // settle arranges the end of a stream that this side closed and the peer has
 // not: at once if the peer's data was discarded, else after lingerTimeout.
-// Never before CLOSE is written, so RESET overtakes no accepted data.
+// Never before CLOSE is written, so on the wire RESET follows all accepted
+// data. A stream to the outside is never reset: the gateway still holds data
+// it has not written there, and drops it on RESET. The gateway ends such a
+// stream itself, by its idle and lifetime limits.
 func (st *stream) settle() {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	if !st.closed || !st.sentClose || st.peerEOF || st.over {
+		return
+	}
+	if st.outside {
 		return
 	}
 	if st.lost {
@@ -333,6 +341,21 @@ func (st *stream) abandon() {
 	}
 	st.s.forget(st.id)
 	_ = st.s.write(frame.TypeReset, st.id, nil)
+}
+
+// drop is for a session that ended: no RESET is due any more.
+func (st *stream) drop() {
+	st.mu.Lock()
+	st.over = true
+	st.stopLinger()
+	st.mu.Unlock()
+}
+
+// outside reports whether a is beyond the class network: the relay sends such
+// a connection through its gateway.
+func (s *Session) outside(a netip.Addr) bool {
+	p, err := netip.ParsePrefix(s.welcome.GetNetwork().GetCidr())
+	return err == nil && !p.Contains(a)
 }
 
 // stopLinger drops the pending RESET. st.mu held.
@@ -419,6 +442,7 @@ func (e *Endpoint) Dial(ctx context.Context, network string, addr netip.AddrPort
 	id := s.allocID()
 	st := newStream(s, id)
 	st.remote = addr
+	st.outside = s.outside(addr.Addr())
 	s.streams[id] = st
 	s.mu.Unlock()
 	if err := s.writeMsg(frame.TypeConnect, id, &v1.Connect{PortId: e.port.Id, DstIp: addr.Addr().String(), DstPort: uint32(addr.Port())}); err != nil {
