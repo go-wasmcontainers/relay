@@ -4,6 +4,7 @@ package driver
 
 import (
 	"errors"
+	"net"
 	"net/netip"
 	"runtime"
 	"testing"
@@ -41,6 +42,21 @@ func TestUnreadDataResetsAtOnce(t *testing.T) {
 	st.onFrame(frame.Frame{Type: frame.TypeData, Payload: []byte("unread")})
 	_ = st.Close()
 	sent(t, w, frame.TypeClose, frame.TypeReset)
+}
+
+// Read after Close fails: what was not read is gone.
+func TestReadAfterCloseReturnsNothing(t *testing.T) {
+	for name, outside := range map[string]bool{"class network": false, "outside": true} {
+		t.Run(name, func(t *testing.T) {
+			st := testStream(&wire{})
+			st.outside = outside
+			st.onFrame(frame.Frame{Type: frame.TypeData, Payload: []byte("unread")})
+			_ = st.Close()
+			if n, err := st.Read(make([]byte, 16)); n != 0 || !errors.Is(err, net.ErrClosed) {
+				t.Errorf("Read = %d, %v", n, err)
+			}
+		})
+	}
 }
 
 // While CLOSE waits behind the chunk being sent, nothing resets the stream.
