@@ -101,6 +101,10 @@ type egEnv struct {
 	hrrSplit atomic.Bool  // ... split across several records
 	noDial   atomic.Bool  // the relay's dial to the outside fails
 	skew     atomic.Int64 // nanoseconds added to the relay's clock
+	// small shrinks the socket buffers towards the outside, so that the
+	// gateway holds what the outside has not read.
+	small atomic.Bool
+	serve atomic.Pointer[func(*tls.Conn)] // overrides mode
 }
 
 // advance moves the relay's clock (the gateway's pins included) forward.
@@ -155,6 +159,9 @@ func newEgEnv(t testing.TB, lim relay.EgressLimits) *egEnv {
 				return
 			}
 			x.conns.Add(1)
+			if x.small.Load() {
+				c.(*net.TCPConn).SetReadBuffer(4096)
+			}
 			go func() {
 				defer func() { x.closed <- struct{}{} }()
 				defer c.Close()
@@ -185,6 +192,10 @@ func newEgEnv(t testing.TB, lim relay.EgressLimits) *egEnv {
 				if tc.Handshake() != nil {
 					return
 				}
+				if f := x.serve.Load(); f != nil {
+					(*f)(tc)
+					return
+				}
 				switch x.mode.Load() {
 				case modeSink:
 					io.Copy(io.Discard, tc)
@@ -213,7 +224,11 @@ func newEgEnv(t testing.TB, lim relay.EgressLimits) *egEnv {
 			if x.hold.Load() != nil {
 				ctx = context.Background() // the late dial of a killed stream still connects
 			}
-			return (&net.Dialer{}).DialContext(ctx, "tcp", srv.Addr().String())
+			nc, err := (&net.Dialer{}).DialContext(ctx, "tcp", srv.Addr().String())
+			if err == nil && x.small.Load() {
+				nc.(*net.TCPConn).SetWriteBuffer(4096)
+			}
+			return nc, err
 		}}})
 	if err != nil {
 		t.Fatal(err)
