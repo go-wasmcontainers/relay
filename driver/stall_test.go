@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +40,7 @@ type far struct {
 	blocked int           // writes that are waiting or have waited
 	delay   time.Duration // each write takes this long
 	silent  bool          // CONNECT, ATTACH and LISTEN get no answer
+	quiet   bool          // writes are dropped, and allocate nothing
 }
 
 func (p *far) ReadMessage(context.Context) ([]byte, error) {
@@ -56,6 +58,12 @@ func (p *far) Close(string) error {
 }
 
 func (p *far) WriteMessage(_ context.Context, msg []byte) error {
+	p.mu.Lock()
+	quiet := p.quiet
+	p.mu.Unlock()
+	if quiet {
+		return nil
+	}
 	f, err := frame.Decode(msg)
 	if err != nil {
 		return err
@@ -397,7 +405,9 @@ func TestSessionCloseEndsEveryWait(t *testing.T) {
 		"Write":  func() error { _, err := a.Write([]byte("data")); return err },
 		"second": func() error { _, err := a.Write([]byte("data")); return err },
 		"Reauth": func() error { return s.Reauth("other") },
-		"Dial":   func() error { _, err := e.Dial(context.Background(), "tcp", peerAddr); return err },
+		// Two, so that both have to leave the turn where it is.
+		"again": func() error { return s.Reauth("third") },
+		"Dial":  func() error { _, err := e.Dial(context.Background(), "tcp", peerAddr); return err },
 	}
 	ended := map[string]chan error{}
 	for name, f := range calls {
@@ -487,5 +497,83 @@ func TestSlowPeerLosesNothingAtClose(t *testing.T) {
 		if n != 0 {
 			t.Errorf("stream %d: %d accepted bytes not sent", id, n)
 		}
+	}
+}
+
+// A message that cannot be built is refused, and nothing is written for it.
+func TestARequestThatCannotBeBuiltIsNotSent(t *testing.T) {
+	for name, container := range map[string]string{
+		"not UTF-8": "\xff",
+		"too large": strings.Repeat("x", frame.MaxPayload+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, s, _ := newFar(t)
+			err := within(t, "Attach", func() error { _, err := s.Attach(context.Background(), container); return err })
+			if err == nil {
+				t.Error("Attach = nil")
+			}
+			if name == "too large" && !errors.Is(err, frame.ErrTooLarge) {
+				t.Errorf("Attach = %v", err)
+			}
+			p.waitSent(t)
+		})
+	}
+}
+
+func TestNothingIsWrittenOnAnEndedSession(t *testing.T) {
+	p, s, _ := newFar(t)
+	_ = s.Close()
+	if err := s.Reauth("token"); err == nil {
+		t.Error("Reauth = nil on an ended session")
+	}
+	p.waitSent(t)
+}
+
+// A write deadline ends the wait behind a chunk that is in the transport.
+func TestWriteDeadlineEndsAWaitForTheStreamsTurn(t *testing.T) {
+	p, _, e := newFar(t)
+	c := dialPeer(t, e)
+	p.stop()
+	first := make(chan error, 1)
+	go func() { _, err := c.Write([]byte("data")); first <- err }()
+	p.waitBlocked(t, 1)
+	_ = c.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
+	err := within(t, "Write", func() error { _, err := c.Write([]byte("more")); return err })
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("Write = %v", err)
+	}
+	p.resume()
+	if err := <-first; err != nil {
+		t.Errorf("first Write = %v", err)
+	}
+}
+
+// A context that cannot end needs no goroutine to write under it: such a write
+// costs what any other does.
+func TestAContextThatCannotEndCostsNothing(t *testing.T) {
+	p, s, _ := newFar(t)
+	p.set(func() { p.quiet = true })
+	m := &v1.Hello{Version: frame.Version, SessionToken: "token"}
+	plain := testing.AllocsPerRun(100, func() { _ = s.writeMsg(frame.TypeReauth, 0, m) })
+	with := testing.AllocsPerRun(100, func() { _, _ = s.writeContext(context.Background(), frame.TypeReauth, 0, m) })
+	if with > plain {
+		t.Errorf("%v allocations under a context, %v without", with, plain)
+	}
+}
+
+// A deadline already passed needs no timer.
+func TestAPassedDeadlineCostsNothing(t *testing.T) {
+	_, _, e := newFar(t)
+	st := dialPeer(t, e).(*stream)
+	busy := make(chan struct{})
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.wdl = time.Now().Add(-time.Second)
+	var err error
+	if n := testing.AllocsPerRun(100, func() { _, err = st.turn(busy) }); n != 0 {
+		t.Errorf("%v allocations", n)
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Errorf("turn = %v", err)
 	}
 }
