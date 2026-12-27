@@ -692,6 +692,42 @@ func TestSessionCloseDoesNotWaitForAStalledPeer(t *testing.T) {
 }
 
 // Only the first to find the link stalled waits to find it out.
+// A message that was written is reported written, although the link has been
+// found stalled since.
+func TestAWrittenMessageIsNotGivenUp(t *testing.T) {
+	s := new(Session)
+	s.stuck.Store(s.written.Load() + 1)
+	done := make(chan struct{})
+	if s.await(done, nil) {
+		t.Fatal("await = true for a message still to be written on a stalled link")
+	}
+	close(done)
+	if !s.await(done, nil) {
+		t.Error("await = false for a written message")
+	}
+}
+
+// One stall is the most Session.Close waits for, however many closes are queued:
+// a message written just as it gives up does not start the wait again for the
+// next one.
+func TestFlushStopsAtTheFirstStall(t *testing.T) {
+	stallAfter(t, 20*time.Millisecond)
+	s := &Session{done: make(chan struct{})}
+	s.leaving = map[chan struct{}]bool{make(chan struct{}): true, make(chan struct{}): true}
+	waits := 0
+	old := onWait
+	onWait = func() {
+		if waits++; waits > 1 {
+			s.written.Add(1)
+		}
+	}
+	t.Cleanup(func() { onWait = old })
+	s.flush()
+	if waits != 1 {
+		t.Errorf("flush made %d waits on a stalled link, want 1", waits)
+	}
+}
+
 func TestOneWaitFindsAStalledLink(t *testing.T) {
 	stallAfter(t, 500*time.Millisecond)
 	p, s, e := newFar(t)

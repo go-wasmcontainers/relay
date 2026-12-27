@@ -29,6 +29,10 @@ import (
 // a link carrying 8 KiB a second or more is never taken for a stalled one.
 var stallGrace = 2 * time.Second
 
+// onWait is called as each wait for a queued message starts. A test uses it to
+// count the waits, and to have a write complete between two of them.
+var onWait = func() {}
+
 var errCanceled = errors.New("canceled")
 
 // take takes the session's turn to write, unless the session ends or cancel
@@ -112,6 +116,7 @@ func (s *Session) reset(id uint32) {
 // stallGrace). What it learns of a stall serves the next waiter: until a write
 // completes, there is nothing to wait for.
 func (s *Session) await(done, gone <-chan struct{}) bool {
+	onWait()
 	if fired(done) {
 		return true
 	}
@@ -155,7 +160,8 @@ func (s *Session) queued() []chan struct{} {
 }
 
 // flush waits for the messages that Closes left to be written, unless the
-// session ends or the link stalls.
+// session ends or the link stalls. The first wait that gives up ends them all:
+// however many closes are queued, one stall is the most that is waited for.
 func (s *Session) flush() {
 	for _, done := range s.queued() {
 		if !s.await(done, s.done) {
