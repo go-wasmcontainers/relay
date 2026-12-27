@@ -300,9 +300,10 @@ func (st *stream) Write(p []byte) (int, error) {
 // Close sends CLOSE, unless CloseWrite did: this side sends no more. Reading
 // after it fails. It returns once CLOSE is written, after the data already
 // queued, or, on a stalled link (see stallGrace), with nil and CLOSE still
-// queued: it is lost only if the session ends first. A peer in the class network that goes on writing, or does not
-// end its side within lingerTimeout, is sent RESET: the half-duplex close of
-// RFC 1122, 4.2.2.13. A connection to the outside is not reset.
+// queued: it is lost only if the session ends first.
+// A peer in the class network that goes on writing, or does not end its side
+// within lingerTimeout, is sent RESET: the half-duplex close of RFC 1122,
+// 4.2.2.13. A connection to the outside is not reset.
 func (st *stream) Close() error {
 	st.mu.Lock()
 	if st.closedLocal && !st.closed {
@@ -580,7 +581,9 @@ func (l *Listener) Accept() (net.Conn, error) {
 
 func (l *Listener) closeLocal() { l.once.Do(func() { close(l.done) }) }
 
-// Close stops listening.
+// Close stops listening. Its UNLISTEN is written after the messages of the
+// closes made before it; on a stalled link (see stallGrace) Close returns nil
+// with it still queued.
 func (l *Listener) Close() error {
 	l.closeLocal()
 	s := l.e.s

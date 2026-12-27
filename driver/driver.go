@@ -389,7 +389,9 @@ func (e *Endpoint) Addr() netip.Addr { return e.addr }
 // Port is the relay's description of the endpoint.
 func (e *Endpoint) Port() *v1.Port { return e.port }
 
-// Detach takes the container off the network.
+// Detach takes the container off the network. DETACH is written after the
+// messages of the closes made before it. It returns once that is done or, on a
+// stalled link (see stallGrace), with nil and DETACH still queued.
 func (e *Endpoint) Detach() error {
 	return e.s.farewell(&e.detaching, frame.TypeDetach, &v1.Detach{PortId: e.port.Id})
 }

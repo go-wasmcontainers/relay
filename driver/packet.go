@@ -182,7 +182,9 @@ func (pc *PacketConn) WriteTo(p []byte, addr net.Addr) (int, error) {
 
 func (pc *PacketConn) closeLocal() { pc.q.close() }
 
-// Close unbinds the port.
+// Close unbinds the port. Its UNLISTEN is written after the messages of the
+// closes made before it; on a stalled link (see stallGrace) Close returns nil
+// with it still queued.
 func (pc *PacketConn) Close() error {
 	pc.q.close()
 	s := pc.e.s
