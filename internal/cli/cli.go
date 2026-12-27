@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/go-wasmcontainers/relay/gen/relayv1/relayv1connect"
+	"github.com/go-wasmcontainers/relay/internal/scrub"
 	"github.com/go-wasmcontainers/relay/internal/statedir"
 )
 
@@ -34,11 +36,13 @@ type globals struct {
 	tokenFile string
 	caFile    string
 	adminSock string // --admin-socket; empty: admin.sock in the state directory
+	sent      string // the admin token, once it has been read to be sent
 }
 
 // RootCmd builds the command tree.
-func RootCmd() *cobra.Command {
-	g := &globals{}
+func RootCmd() *cobra.Command { return rootCmd(&globals{}) }
+
+func rootCmd(g *globals) *cobra.Command {
 	root := &cobra.Command{
 		Use:   "wctr-relay",
 		Short: "The classroom relay and firewall for WASI containers",
@@ -92,7 +96,14 @@ type bearerRT struct {
 func (b bearerRT) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
 	r.Header.Set("Authorization", "Bearer "+b.token)
-	return b.base.RoundTrip(r)
+	resp, err := b.base.RoundTrip(r)
+	if err == nil && resp.StatusCode/100 == 3 {
+		// Here, before net/http reads Location: the server chose it, and may
+		// have built it from the token.
+		resp.Body.Close()
+		return nil, fmt.Errorf("the server answered with a redirect (%d); redirects are refused, use the final address", resp.StatusCode)
+	}
+	return resp, err
 }
 
 func (g *globals) client() (*client, error) {
@@ -109,6 +120,10 @@ func (g *globals) client() (*client, error) {
 		}}}
 		base = "http://wctr-relay"
 	} else {
+		// The parse error is not wrapped: it quotes the URL, password and all.
+		if p, err := url.Parse(base); err != nil || p.User != nil {
+			return nil, errors.New("--server must be a URL without a user name or password")
+		}
 		if !strings.HasPrefix(base, "https://") && !isLoopbackURL(base) {
 			return nil, errors.New("--server must be https (or loopback)")
 		}
@@ -119,6 +134,7 @@ func (g *globals) client() (*client, error) {
 		if err != nil {
 			return nil, err
 		}
+		g.sent = tok
 		tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}}
 		if g.caFile != "" {
 			pool, err := loadPool(g.caFile)
@@ -142,7 +158,18 @@ func (g *globals) client() (*client, error) {
 	}, nil
 }
 
+// isLoopbackURL reports whether u is plain HTTP to a loopback address: it
+// judges the host the client will connect to, and accepts no user name.
 func isLoopbackURL(u string) bool {
+	// What net/http would connect to, first: the text checks after it only
+	// refuse more.
+	p, err := url.Parse(u)
+	if err != nil || p.Scheme != "http" || p.User != nil {
+		return false
+	}
+	if a, err := netip.ParseAddr(p.Hostname()); err != nil || !a.IsLoopback() {
+		return false
+	}
 	rest, ok := strings.CutPrefix(u, "http://")
 	if !ok {
 		return false
@@ -221,12 +248,28 @@ func printErr(w io.Writer, err error) {
 	fmt.Fprintf(w, "wctr-relay: %v\n", err)
 }
 
+// scrubWriter is what printErr writes to, one line per call: the error may
+// quote the server, so it is printed without the token sent to it, without
+// control characters, and not at any length.
+type scrubWriter struct {
+	w    io.Writer
+	sent *string // the admin token, read after this writer is made
+}
+
+func (s scrubWriter) Write(p []byte) (int, error) {
+	line := scrub.String(strings.TrimSuffix(string(p), "\n"), *s.sent)
+	_, err := io.WriteString(s.w, line+"\n")
+	return len(p), err
+}
+
 // Main runs the command line with args and returns the exit status.
 func Main(args []string, stdout, stderr io.Writer) int {
-	root := RootCmd()
+	g := &globals{}
+	root := rootCmd(g)
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
+	stderr = scrubWriter{w: stderr, sent: &g.sent}
 	if err := root.Execute(); err != nil {
 		printErr(stderr, err)
 		return 1

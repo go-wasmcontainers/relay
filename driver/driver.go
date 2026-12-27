@@ -26,6 +26,7 @@ import (
 
 	"github.com/go-wasmcontainers/relay/frame"
 	v1 "github.com/go-wasmcontainers/relay/gen/relayv1"
+	"github.com/go-wasmcontainers/relay/internal/scrub"
 )
 
 // Transport is the message transport (relay.Transport has the same shape).
@@ -54,6 +55,16 @@ type Session struct {
 	err       error
 	done      chan struct{}
 	goAway    *v1.Result
+
+	smu     sync.Mutex
+	secrets []string // the tokens sent to the relay, kept out of errors
+}
+
+// sentSecrets is every token this session has sent.
+func (s *Session) sentSecrets() []string {
+	s.smu.Lock()
+	defer s.smu.Unlock()
+	return s.secrets
 }
 
 type lkey struct {
@@ -64,7 +75,13 @@ type lkey struct {
 
 // Dial starts a session over t (already authenticated by its transport:
 // the WebSocket carries the session token in its handshake).
-func Dial(ctx context.Context, t Transport) (*Session, error) {
+func Dial(ctx context.Context, t Transport) (_ *Session, err error) {
+	var secrets []string
+	if h, ok := t.(interface{ sent() string }); ok {
+		secrets = []string{h.sent()}
+	}
+	// Here, so that every way out is covered.
+	defer func() { err = scrubError(err, secrets) }()
 	hello, _ := proto.Marshal(&v1.Hello{Version: frame.Version})
 	b, _ := frame.Encode(frame.Frame{Type: frame.TypeHello, Payload: hello})
 	if err := t.WriteMessage(ctx, b); err != nil {
@@ -93,7 +110,7 @@ func Dial(ctx context.Context, t Transport) (*Session, error) {
 	sctx, cancel := context.WithCancel(context.Background())
 	s := &Session{t: t, welcome: &w, ctx: sctx, cancel: cancel, nextID: 1,
 		requests: map[uint32]chan frame.Frame{}, streams: map[uint32]*stream{}, listeners: map[lkey]*Listener{},
-		packets: map[lkey]*PacketConn{}, dialed: map[string][]*udpConn{}, done: make(chan struct{})}
+		packets: map[lkey]*PacketConn{}, dialed: map[string][]*udpConn{}, done: make(chan struct{}), secrets: secrets}
 	go s.readLoop()
 	return s, nil
 }
@@ -118,6 +135,7 @@ func (s *Session) Close() error {
 }
 
 func (s *Session) fail(err error) {
+	err = scrubError(err, s.sentSecrets())
 	s.mu.Lock()
 	if s.err != nil {
 		s.mu.Unlock()
@@ -163,7 +181,8 @@ func (s *Session) write(t frame.Type, id uint32, payload []byte) error {
 	if err := s.Err(); err != nil {
 		return err
 	}
-	return s.t.WriteMessage(s.ctx, b)
+	// A write on a closed WebSocket reports the server's close reason.
+	return scrub.Error(s.t.WriteMessage(s.ctx, b), s.sentSecrets()...)
 }
 
 func (s *Session) writeMsg(t frame.Type, id uint32, m proto.Message) error {
@@ -181,7 +200,8 @@ func (s *Session) allocID() uint32 {
 }
 
 // request sends a request frame and waits for its answer.
-func (s *Session) request(ctx context.Context, t frame.Type, m proto.Message) (frame.Frame, error) {
+func (s *Session) request(ctx context.Context, t frame.Type, m proto.Message) (_ frame.Frame, err error) {
+	defer func() { err = scrubError(err, s.sentSecrets()) }()
 	s.mu.Lock()
 	if s.err != nil {
 		s.mu.Unlock()
@@ -246,8 +266,22 @@ func resultError(r *v1.Result) error {
 	return &Error{Code: r.Code, Msg: r.Message, Errno: errno}
 }
 
+// scrubError is scrub.Error for the errors of a session. A refusal from the
+// relay stays an *Error, for errors.As, with its message cleaned.
+func scrubError(err error, secrets []string) error {
+	if e, ok := err.(*Error); ok {
+		c := *e
+		c.Msg = scrub.String(e.Msg, secrets...)
+		return &c
+	}
+	return scrub.Error(err, secrets...)
+}
+
 // Reauth hands the relay a fresh session token; open flows stay.
 func (s *Session) Reauth(token string) error {
+	s.smu.Lock()
+	s.secrets = append(s.secrets[:len(s.secrets):len(s.secrets)], token)
+	s.smu.Unlock()
 	return s.writeMsg(frame.TypeReauth, 0, &v1.Hello{Version: frame.Version, SessionToken: token})
 }
 
@@ -306,6 +340,7 @@ func (s *Session) dispatch(f frame.Frame) {
 	case frame.TypeGoAway:
 		var r v1.Result
 		_ = proto.Unmarshal(f.Payload, &r)
+		r.Message = scrub.String(r.Message, s.sentSecrets()...)
 		s.mu.Lock()
 		s.goAway = &r
 		s.mu.Unlock()

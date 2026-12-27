@@ -2,8 +2,10 @@
 
 What [go-wasmcontainers/engine](https://github.com/go-wasmcontainers/engine)
 implements so that its containers reach a class network through the relay.
-The relay side exists (package `driver` of this repository); the engine side is
-the engine's to write. Design:
+The relay side is package `driver` of this repository; the engine side is its
+[`netdriver/relaynet`](https://github.com/go-wasmcontainers/engine/tree/main/netdriver/relaynet),
+which the [playground](https://github.com/go-wasmcontainers/playground) also
+uses in the browser. Design:
 <https://go-wasmcontainers.github.io/docs/latest/design/classroom-network/>.
 
 ## The Go interface (in the engine)
@@ -47,6 +49,11 @@ interface. `driver.Session` is one connection: `driver.DialWebSocket(ctx,
 the browser (`GOOS=js`: the page's WebSocket does the handshake), or
 `driver.Dial(ctx, transport)` over any message transport. `Session.Attach`
 returns the endpoint.
+
+`driver.DialWebSocket` does not restrict the scheme: it accepts `ws://` to any
+host, and the session token and the class's traffic then cross the network in
+clear. The URL is the caller's to check; use `wss://` for anything but a
+loopback test.
 
 ### Errors → errno
 

@@ -21,9 +21,10 @@ design: <https://go-wasmcontainers.github.io/docs/latest/design/classroom-networ
 > **Status: M-relay-1, M-relay-2 and M-relay-2b.** The relay core, the data
 > plane, the firewall, the control API, the CLI, TLS (internal CA, files,
 > ACME), OpenID Connect verification and the live flow map are written and
-> tested (natively, and the flow map in Chromium and Firefox). The browser
-> path inside the engine and high availability are later milestones; see
-> [Limitations](#limitations).
+> tested (natively, and the flow map in Chromium and Firefox). The engine
+> uses the driver natively and in the browser, where the
+> [playground](https://github.com/go-wasmcontainers/playground) joins a class.
+> High availability is a later milestone; see [Limitations](#limitations).
 
 ## Quick start (teacher)
 
@@ -287,9 +288,11 @@ They are an open item.
 
 ## Limitations
 
-- The engine uses the driver ([`netdriver/relaynet`](https://github.com/go-wasmcontainers/engine/tree/main/netdriver/relaynet));
-  the browser path, the playground served by the relay, join-flow detection
-  and WebTransport are later milestones (M-relay-3 and -4).
+- The engine uses the driver ([`netdriver/relaynet`](https://github.com/go-wasmcontainers/engine/tree/main/netdriver/relaynet)),
+  and the [playground](https://github.com/go-wasmcontainers/playground) joins a
+  class from the browser ("Join class"; its origin must be in `--cors-origin`).
+  The playground served by the relay, join-flow detection and WebTransport are
+  later milestones (M-relay-3 and -4).
 - No ICMP (M-relay-5), no IPv6 (and no IPv6 egress). The flow map has no pause/replay yet (the
   relay keeps the last 1 000 events; the page shows the last 200).
 - One relay per class: high availability (Raft, epoch leases) is M-relay-HA.

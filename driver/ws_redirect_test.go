@@ -6,6 +6,7 @@ package driver_test
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 
 	"github.com/go-wasmcontainers/relay/driver"
 )
@@ -52,8 +55,18 @@ func refused(t *testing.T, url string, hc *http.Client, s *sink) {
 	if strings.Contains(err.Error(), secret) {
 		t.Errorf("error carries the token: %v", err)
 	}
-	if !strings.Contains(err.Error(), "101 but got 30") {
-		t.Errorf("error does not name the redirect status: %v", err)
+	for _, want := range []string{"redirect (30", "redirects are refused", "final address"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not say %q: %v", want, err)
+		}
+	}
+	if !errors.Is(err, websocket.ErrBadStatus) {
+		t.Errorf("error is no longer a bad status: %v", err)
+	}
+	for _, target := range []string{"localhost:", "/elsewhere"} {
+		if strings.Contains(err.Error(), target) {
+			t.Errorf("error prints the target: %v", err)
+		}
 	}
 }
 
