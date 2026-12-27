@@ -33,14 +33,16 @@ import (
 // replaced; hc's own CheckRedirect is never called, and hc is not modified. A
 // Transport in hc that follows redirects or re-sends requests on its own is
 // outside this guarantee.
-func DialWebSocket(ctx context.Context, url, token string, hc *http.Client) (*Session, error) {
+func DialWebSocket(ctx context.Context, url, token string, hc *http.Client) (_ *Session, err error) {
+	// Here, so that every way out is covered.
+	defer func() { err = scrubError(err, []string{token}) }()
 	c, resp, err := websocket.Dial(ctx, url, dialOptions(hc, []string{frame.Subprotocol, frame.BearerPrefix + token}))
+	// In a browser resp is nil: the browser fails the redirect itself.
+	if resp != nil && resp.StatusCode/100 == 3 {
+		return nil, redirectError(resp.StatusCode)
+	}
 	if err != nil {
-		// In a browser resp is nil: the browser fails the redirect itself.
-		if resp != nil && resp.StatusCode/100 == 3 {
-			return nil, redirectError(resp.StatusCode)
-		}
-		return nil, scrub.Error(err, token)
+		return nil, err
 	}
 	if c.Subprotocol() != frame.Subprotocol {
 		c.CloseNow()

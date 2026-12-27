@@ -161,11 +161,24 @@ func (g *globals) client() (*client, error) {
 // isLoopbackURL reports whether u is plain HTTP to a loopback address: it
 // judges the host the client will connect to, and accepts no user name.
 func isLoopbackURL(u string) bool {
+	// What net/http would connect to, first: the text checks after it only
+	// refuse more.
 	p, err := url.Parse(u)
 	if err != nil || p.Scheme != "http" || p.User != nil {
 		return false
 	}
-	a, err := netip.ParseAddr(p.Hostname())
+	if a, err := netip.ParseAddr(p.Hostname()); err != nil || !a.IsLoopback() {
+		return false
+	}
+	rest, ok := strings.CutPrefix(u, "http://")
+	if !ok {
+		return false
+	}
+	host := strings.SplitN(rest, "/", 2)[0]
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	a, err := netip.ParseAddr(host)
 	return err == nil && a.IsLoopback()
 }
 
@@ -227,14 +240,26 @@ func parseIPs(ss []string) ([]netip.Addr, error) {
 	return out, nil
 }
 
-// printErr prints err, which may quote the server: without the secrets sent to
-// it, without control characters, and not at any length.
-func printErr(w io.Writer, err error, secrets ...string) {
-	msg := err.Error()
+func printErr(w io.Writer, err error) {
 	if ce := new(connect.Error); errors.As(err, &ce) {
-		msg = ce.Message()
+		fmt.Fprintf(w, "wctr-relay: %s\n", ce.Message())
+		return
 	}
-	fmt.Fprintf(w, "wctr-relay: %s\n", scrub.String(msg, secrets...))
+	fmt.Fprintf(w, "wctr-relay: %v\n", err)
+}
+
+// scrubWriter is what printErr writes to, one line per call: the error may
+// quote the server, so it is printed without the token sent to it, without
+// control characters, and not at any length.
+type scrubWriter struct {
+	w    io.Writer
+	sent *string // the admin token, read after this writer is made
+}
+
+func (s scrubWriter) Write(p []byte) (int, error) {
+	line := scrub.String(strings.TrimSuffix(string(p), "\n"), *s.sent)
+	_, err := io.WriteString(s.w, line+"\n")
+	return len(p), err
 }
 
 // Main runs the command line with args and returns the exit status.
@@ -244,8 +269,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
+	stderr = scrubWriter{w: stderr, sent: &g.sent}
 	if err := root.Execute(); err != nil {
-		printErr(stderr, err, g.sent)
+		printErr(stderr, err)
 		return 1
 	}
 	return 0

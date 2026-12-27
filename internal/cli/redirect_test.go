@@ -99,10 +99,13 @@ func TestServerErrorsDoNotEchoAdminToken(t *testing.T) {
 
 func TestIsLoopbackURL(t *testing.T) {
 	for u, want := range map[string]bool{
-		"http://127.0.0.1":                 true,
-		"http://127.0.0.1:8080/x":          true,
-		"http://[::1]:8080":                true,
-		"http://[::1]":                     true,
+		"http://127.0.0.1":        true,
+		"http://127.0.0.1:8080/x": true,
+		"http://[::1]:8080":       true,
+		// Refused by the text check, before this change as well.
+		"http://[::1]": false,
+		// url.Parse lowers the scheme; the text check does not.
+		"HTTP://127.0.0.1":                 false,
 		"http://127.0.0.1:80@evil.example": false,
 		"http://127.0.0.1@evil.example/":   false,
 		"http://user:pw@127.0.0.1:80/":     false,

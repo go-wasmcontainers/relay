@@ -108,6 +108,18 @@ func refusal(echo string) *v1.Result {
 	return &v1.Result{Code: v1.Code_CODE_REFUSED, Message: "no\x1b[2J\r\n" + echo + strings.Repeat("y", 4000)}
 }
 
+// cleanRefusal fails unless err is still a *driver.Error, for errors.As, and
+// its message is as clean as its text.
+func cleanRefusal(t *testing.T, err error, creds ...string) {
+	t.Helper()
+	var e *driver.Error
+	if !errors.As(err, &e) || e.Code != v1.Code_CODE_REFUSED {
+		t.Errorf("not a refusal any more: %T %v", err, err)
+		return
+	}
+	printable(t, e.Msg, creds...)
+}
+
 func TestSessionErrorsDoNotEchoTheToken(t *testing.T) {
 	const fresh = "v1.the-token-given-to-reauth"
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -123,6 +135,9 @@ func TestSessionErrorsDoNotEchoTheToken(t *testing.T) {
 			t.Fatal("dial succeeded")
 		}
 		printable(t, err.Error(), secret)
+		if errors.Unwrap(err) != nil {
+			t.Error("the removed text can be unwrapped")
+		}
 	})
 
 	welcome := func(send func(frame.Type, uint32, proto.Message)) {
@@ -154,6 +169,7 @@ func TestSessionErrorsDoNotEchoTheToken(t *testing.T) {
 		if !errors.Is(err, syscall.ECONNREFUSED) {
 			t.Errorf("errno lost: %v", err)
 		}
+		cleanRefusal(t, err, secret, fresh)
 		printable(t, err.Error(), secret, fresh)
 		_, err = s.Attach(ctx, "d")
 		if err == nil {
@@ -161,6 +177,7 @@ func TestSessionErrorsDoNotEchoTheToken(t *testing.T) {
 		}
 		printable(t, err.Error(), secret, fresh)
 		<-s.Done()
+		cleanRefusal(t, s.Err(), secret, fresh)
 		printable(t, s.Err().Error(), secret, fresh)
 		printable(t, s.GoAway().GetMessage(), secret, fresh)
 	})

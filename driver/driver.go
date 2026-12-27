@@ -75,11 +75,13 @@ type lkey struct {
 
 // Dial starts a session over t (already authenticated by its transport:
 // the WebSocket carries the session token in its handshake).
-func Dial(ctx context.Context, t Transport) (*Session, error) {
+func Dial(ctx context.Context, t Transport) (_ *Session, err error) {
 	var secrets []string
 	if h, ok := t.(interface{ sent() string }); ok {
 		secrets = []string{h.sent()}
 	}
+	// Here, so that every way out is covered.
+	defer func() { err = scrubError(err, secrets) }()
 	hello, _ := proto.Marshal(&v1.Hello{Version: frame.Version})
 	b, _ := frame.Encode(frame.Frame{Type: frame.TypeHello, Payload: hello})
 	if err := t.WriteMessage(ctx, b); err != nil {
@@ -96,7 +98,7 @@ func Dial(ctx context.Context, t Transport) (*Session, error) {
 	if f.Type == frame.TypeGoAway {
 		var r v1.Result
 		_ = proto.Unmarshal(f.Payload, &r)
-		return nil, fmt.Errorf("relay refused the session: %s", scrub.String(r.Message, secrets...))
+		return nil, fmt.Errorf("relay refused the session: %s", r.Message)
 	}
 	if f.Type != frame.TypeWelcome {
 		return nil, fmt.Errorf("relay answered %v, not WELCOME", f.Type)
@@ -133,7 +135,7 @@ func (s *Session) Close() error {
 }
 
 func (s *Session) fail(err error) {
-	err = scrub.Error(err, s.sentSecrets()...)
+	err = scrubError(err, s.sentSecrets())
 	s.mu.Lock()
 	if s.err != nil {
 		s.mu.Unlock()
@@ -198,7 +200,8 @@ func (s *Session) allocID() uint32 {
 }
 
 // request sends a request frame and waits for its answer.
-func (s *Session) request(ctx context.Context, t frame.Type, m proto.Message) (frame.Frame, error) {
+func (s *Session) request(ctx context.Context, t frame.Type, m proto.Message) (_ frame.Frame, err error) {
+	defer func() { err = scrubError(err, s.sentSecrets()) }()
 	s.mu.Lock()
 	if s.err != nil {
 		s.mu.Unlock()
@@ -224,7 +227,6 @@ func (s *Session) request(ctx context.Context, t frame.Type, m proto.Message) (f
 		if f.Type == frame.TypeResult {
 			var r v1.Result
 			_ = proto.Unmarshal(f.Payload, &r)
-			r.Message = scrub.String(r.Message, s.sentSecrets()...)
 			return frame.Frame{}, resultError(&r)
 		}
 		return f, nil
@@ -262,6 +264,17 @@ func resultError(r *v1.Result) error {
 		errno = syscall.EACCES
 	}
 	return &Error{Code: r.Code, Msg: r.Message, Errno: errno}
+}
+
+// scrubError is scrub.Error for the errors of a session. A refusal from the
+// relay stays an *Error, for errors.As, with its message cleaned.
+func scrubError(err error, secrets []string) error {
+	if e, ok := err.(*Error); ok {
+		c := *e
+		c.Msg = scrub.String(e.Msg, secrets...)
+		return &c
+	}
+	return scrub.Error(err, secrets...)
 }
 
 // Reauth hands the relay a fresh session token; open flows stay.
