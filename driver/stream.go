@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -34,8 +35,9 @@ type stream struct {
 
 	// sending orders DATA against CLOSE: it is held from the last look at
 	// closedLocal until the chunk is written, and while CLOSE is written, so
-	// that no DATA follows CLOSE. Taken before mu, never by the read loop.
-	sending sync.Mutex
+	// that no DATA follows CLOSE. A turn (see turn.go), taken before mu, or
+	// without waiting while mu is held; never by the read loop.
+	sending chan struct{}
 
 	mu          sync.Mutex
 	notify      chan struct{} // closed and replaced on every state change
@@ -46,6 +48,12 @@ type stream struct {
 	closedLocal bool // the write side is closed: CLOSE is sent or being sent
 	err         error
 	rdl, wdl    time.Time
+
+	// What may end a wait for a turn to write (see turn).
+	ended   chan struct{} // closes when the stream ends, once asked for
+	waiting int           // how many are in such a wait
+	expired chan struct{} // closes at wdl, while any are
+	wtimer  *time.Timer
 
 	// How a closed stream ends while the peer's side is still open (see
 	// settle).
@@ -66,12 +74,16 @@ func newStream(s *Session, id uint32) *stream {
 	if w == 0 {
 		w = 64 << 10
 	}
-	return &stream{s: s, id: id, window: w, credit: w, notify: make(chan struct{}), accepted: make(chan error, 1)}
+	return &stream{s: s, id: id, window: w, credit: w, notify: make(chan struct{}), accepted: make(chan error, 1), sending: make(chan struct{}, 1)}
 }
 
 func (st *stream) wake() {
 	close(st.notify)
 	st.notify = make(chan struct{})
+	if st.ended != nil && (st.err != nil || st.closedLocal) {
+		close(st.ended)
+		st.ended = nil
+	}
 }
 
 func (st *stream) onFrame(f frame.Frame) {
@@ -238,12 +250,16 @@ func (st *stream) Write(p []byte) (int, error) {
 			}
 			continue
 		}
-		st.mu.Unlock()
-		st.sending.Lock()
-		st.mu.Lock()
+		took, err := st.turn(st.sending)
+		if err != nil {
+			return total, err
+		}
+		if !took {
+			continue
+		}
 		if st.err != nil || st.closedLocal || st.credit <= 0 {
 			// Changed while we waited for our turn: look again.
-			st.sending.Unlock()
+			<-st.sending
 			continue
 		}
 		n := int64(len(p))
@@ -256,8 +272,21 @@ func (st *stream) Write(p []byte) (int, error) {
 		st.credit -= n
 		chunk := p[:n]
 		st.mu.Unlock()
-		err := st.s.write(frame.TypeData, st.id, chunk)
-		st.sending.Unlock()
+		b, err := frame.Encode(frame.Frame{Type: frame.TypeData, Stream: st.id, Payload: chunk})
+		st.mu.Lock()
+		// The chunk is ours to send even if Close comes now: it waits for it.
+		if err == nil {
+			_, err = st.turn(st.s.wmu)
+		}
+		if err != nil {
+			st.credit += n // nothing was sent
+			st.wake()
+			<-st.sending
+			return total, err
+		}
+		st.mu.Unlock()
+		err = st.s.put(b)
+		<-st.sending
 		st.mu.Lock()
 		if err != nil {
 			return total, err
@@ -269,9 +298,12 @@ func (st *stream) Write(p []byte) (int, error) {
 }
 
 // Close sends CLOSE, unless CloseWrite did: this side sends no more. Reading
-// after it fails. A peer in the class network that goes on writing, or does not
-// end its side within lingerTimeout, is sent RESET: the half-duplex close of
-// RFC 1122, 4.2.2.13. A connection to the outside is not reset.
+// after it fails. It returns once CLOSE is written, after the data already
+// queued, or, on a stalled link (see stallGrace), with nil and CLOSE still
+// queued: it is lost only if the session ends first.
+// A peer in the class network that goes on writing, or does not end its side
+// within lingerTimeout, is sent RESET: the half-duplex close of RFC 1122,
+// 4.2.2.13. A connection to the outside is not reset.
 func (st *stream) Close() error {
 	st.mu.Lock()
 	if st.closedLocal && !st.closed {
@@ -289,11 +321,18 @@ func (st *stream) Close() error {
 	peerDone := st.peerEOF
 	st.endReading()
 	st.mu.Unlock()
-	err := st.sendClose()
-	if peerDone {
-		st.s.forget(st.id)
-	}
-	return err
+	return st.closeWith(peerDone)
+}
+
+// closeWith sends CLOSE, without keeping the caller on a stalled link.
+func (st *stream) closeWith(peerDone bool) error {
+	return st.s.soon(func() error {
+		err := st.sendClose()
+		if peerDone {
+			st.s.forget(st.id)
+		}
+		return err
+	})
 }
 
 // endReading fails every later Read and discards what was not read. st.mu held.
@@ -376,19 +415,20 @@ func (st *stream) CloseWrite() error {
 	peerDone := st.peerEOF
 	st.wake() // a Write waiting for credit will send no more
 	st.mu.Unlock()
-	err := st.sendClose()
-	if peerDone {
-		st.s.forget(st.id)
-	}
-	return err
+	return st.closeWith(peerDone)
 }
 
 // sendClose writes CLOSE after the chunk being sent, if any. closedLocal is
 // set by then, so no other chunk follows.
 func (st *stream) sendClose() error {
-	st.sending.Lock()
-	err := st.s.write(frame.TypeClose, st.id, nil)
-	st.sending.Unlock()
+	var err error
+	select {
+	case st.sending <- struct{}{}:
+		err = st.s.write(frame.TypeClose, st.id, nil)
+		<-st.sending
+	case <-st.s.done:
+		err = st.s.Err()
+	}
 	st.mu.Lock()
 	st.sentClose = true
 	st.mu.Unlock()
@@ -402,6 +442,7 @@ func (st *stream) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(st.remo
 func (st *stream) SetDeadline(t time.Time) error {
 	st.mu.Lock()
 	st.rdl, st.wdl = t, t
+	st.arm()
 	st.wake()
 	st.mu.Unlock()
 	return nil
@@ -418,6 +459,7 @@ func (st *stream) SetReadDeadline(t time.Time) error {
 func (st *stream) SetWriteDeadline(t time.Time) error {
 	st.mu.Lock()
 	st.wdl = t
+	st.arm()
 	st.wake()
 	st.mu.Unlock()
 	return nil
@@ -445,7 +487,7 @@ func (e *Endpoint) Dial(ctx context.Context, network string, addr netip.AddrPort
 	st.outside = s.outside(addr.Addr())
 	s.streams[id] = st
 	s.mu.Unlock()
-	if err := s.writeMsg(frame.TypeConnect, id, &v1.Connect{PortId: e.port.Id, DstIp: addr.Addr().String(), DstPort: uint32(addr.Port())}); err != nil {
+	if err := s.connect(ctx, id, &v1.Connect{PortId: e.port.Id, DstIp: addr.Addr().String(), DstPort: uint32(addr.Port())}); err != nil {
 		s.forget(id)
 		return nil, err
 	}
@@ -457,7 +499,7 @@ func (e *Endpoint) Dial(ctx context.Context, network string, addr netip.AddrPort
 		return st, nil
 	case <-ctx.Done():
 		s.forget(id)
-		_ = s.write(frame.TypeReset, id, nil)
+		s.reset(id)
 		return nil, ctx.Err()
 	case <-s.done:
 		return nil, s.Err()
@@ -472,6 +514,8 @@ type Listener struct {
 	queue chan *stream
 	once  sync.Once
 	done  chan struct{}
+
+	unlistening atomic.Bool // an UNLISTEN is waiting to be written
 }
 
 // Listen listens on port ("tcp"; 0 picks an ephemeral one).
@@ -537,14 +581,16 @@ func (l *Listener) Accept() (net.Conn, error) {
 
 func (l *Listener) closeLocal() { l.once.Do(func() { close(l.done) }) }
 
-// Close stops listening.
+// Close stops listening. Its UNLISTEN is written after the messages of the
+// closes made before it; on a stalled link (see stallGrace) Close returns nil
+// with it still queued.
 func (l *Listener) Close() error {
 	l.closeLocal()
 	s := l.e.s
 	s.mu.Lock()
 	delete(s.listeners, l.key)
 	s.mu.Unlock()
-	return s.writeMsg(frame.TypeUnlisten, 0, &v1.Unlisten{PortId: l.key.port, Protocol: l.key.proto, Port: l.key.num})
+	return s.farewell(&l.unlistening, l.key, frame.TypeUnlisten, &v1.Unlisten{PortId: l.key.port, Protocol: l.key.proto, Port: l.key.num})
 }
 
 // Addr is the listening address.

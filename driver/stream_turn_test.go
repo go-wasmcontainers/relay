@@ -19,13 +19,13 @@ func TestWriteLooksAgainWhenItsTurnComes(t *testing.T) {
 	t.Run("closed meanwhile", func(t *testing.T) {
 		w := &wire{}
 		st := testStream(w)
-		st.sending.Lock()
+		st.sending <- struct{}{}
 		done := write(st, []byte("data"))
 		time.Sleep(10 * time.Millisecond)
 		st.mu.Lock()
 		st.closedLocal = true
 		st.mu.Unlock()
-		st.sending.Unlock()
+		<-st.sending
 		if r := result(t, done); r.n != 0 || !errors.Is(r.err, net.ErrClosed) {
 			t.Errorf("Write = %d, %v", r.n, r.err)
 		}
@@ -37,10 +37,10 @@ func TestWriteLooksAgainWhenItsTurnComes(t *testing.T) {
 		w := &wire{}
 		st := testStream(w)
 		st.window, st.credit = 4, 4
-		st.sending.Lock()
+		st.sending <- struct{}{}
 		a, b := write(st, []byte("data")), write(st, []byte("data"))
 		time.Sleep(10 * time.Millisecond)
-		st.sending.Unlock()
+		<-st.sending
 		var first written
 		var other chan written
 		select {

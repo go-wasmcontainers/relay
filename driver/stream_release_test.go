@@ -63,7 +63,7 @@ func TestReadAfterCloseReturnsNothing(t *testing.T) {
 func TestNoResetBeforeClose(t *testing.T) {
 	w := &wire{}
 	st := testStream(w)
-	st.sending.Lock() // a chunk is being written
+	st.sending <- struct{}{} // a chunk is being written
 	done := make(chan error, 1)
 	go func() { done <- st.Close() }()
 	for !closed(st) {
@@ -71,7 +71,7 @@ func TestNoResetBeforeClose(t *testing.T) {
 	}
 	st.onFrame(frame.Frame{Type: frame.TypeData, Payload: []byte("late")})
 	sent(t, w)
-	st.sending.Unlock()
+	<-st.sending
 	<-done
 	sent(t, w, frame.TypeClose, frame.TypeReset)
 }
