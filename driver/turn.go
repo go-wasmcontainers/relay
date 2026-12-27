@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -117,6 +118,9 @@ func (s *Session) reset(id uint32) {
 // completes, there is nothing to wait for.
 func (s *Session) await(done, gone <-chan struct{}) bool {
 	onWait()
+	// Let the writer run before arming a timer: most often the message is
+	// written by the time this goroutine runs again.
+	runtime.Gosched()
 	if fired(done) {
 		return true
 	}
@@ -181,30 +185,67 @@ func (s *Session) soon(send func() error) error {
 	s.leaving[done] = true
 	s.mu.Unlock()
 	var err error
-	go func() {
+	s.spawn(func() {
 		err = send()
 		s.mu.Lock()
 		delete(s.leaving, done)
 		s.mu.Unlock()
 		close(done)
-	}()
+	})
 	if !s.await(done, nil) {
 		return nil
 	}
 	return err
 }
 
-// farewell sends a message that gives something up (a port, an address), as
-// soon does. It goes after every message of soon queued before it: a DETACH
-// does not overtake the data and CLOSE of a stream closed before it. While one
-// is still to be written, pending keeps further calls from adding another
-// behind it.
-func (s *Session) farewell(pending *atomic.Bool, t frame.Type, m proto.Message) error {
+// spawn runs job on another goroutine, the parked one if there is one. A new
+// goroutine would grow its stack again to write a message.
+func (s *Session) spawn(job func()) {
+	select {
+	case s.jobs <- job:
+	default:
+		go s.work(job)
+	}
+}
+
+// work runs job, then waits for the next one, until the session ends. One
+// goroutine per session waits so; the others return after their job.
+func (s *Session) work(job func()) {
+	for {
+		job()
+		select {
+		case s.parked <- struct{}{}:
+		default:
+			return
+		}
+		select {
+		case job = <-s.jobs:
+			<-s.parked
+		case <-s.done:
+			return
+		}
+	}
+}
+
+// farewell sends a message that gives name (an endpoint, a listener's address)
+// up, as soon does. It goes after every message of soon queued before it: a
+// DETACH does not overtake the data and CLOSE of a stream closed before it.
+// Until it is written, a request for name waits for it (see behind), and
+// pending keeps further calls from adding another behind it.
+func (s *Session) farewell(pending *atomic.Bool, name any, t frame.Type, m proto.Message) error {
 	if !pending.CompareAndSwap(false, true) {
 		return nil
 	}
 	before := s.queued()
+	sent := make(chan struct{})
+	s.mu.Lock()
+	if s.owed == nil {
+		s.owed = map[any]chan struct{}{}
+	}
+	s.owed[name] = sent
+	s.mu.Unlock()
 	return s.soon(func() error {
+		defer s.paid(name, sent)
 		defer pending.Store(false)
 		for _, done := range before {
 			select {
@@ -214,6 +255,37 @@ func (s *Session) farewell(pending *atomic.Bool, t frame.Type, m proto.Message) 
 		}
 		return s.writeMsg(t, 0, m)
 	})
+}
+
+// paid ends the wait of those behind sent. A later farewell of name, which
+// follows this one, keeps its own place.
+func (s *Session) paid(name any, sent chan struct{}) {
+	s.mu.Lock()
+	if s.owed[name] == sent {
+		delete(s.owed, name)
+	}
+	s.mu.Unlock()
+	close(sent)
+}
+
+// behind waits, within ctx, for the farewell of name that is still to be
+// written: a request for a name never leaves before the removal the caller
+// made earlier, which would then take away what was asked for. A session that
+// ends ends the wait, and the request that follows reports it.
+func (s *Session) behind(ctx context.Context, name any) error {
+	s.mu.Lock()
+	sent := s.owed[name]
+	s.mu.Unlock()
+	if sent == nil {
+		return nil
+	}
+	select {
+	case <-sent:
+	case <-s.done:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
 }
 
 // turn takes t for a write on the stream. It gives up when the write deadline

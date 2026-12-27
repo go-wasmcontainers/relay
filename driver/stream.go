@@ -590,7 +590,7 @@ func (l *Listener) Close() error {
 	s.mu.Lock()
 	delete(s.listeners, l.key)
 	s.mu.Unlock()
-	return s.farewell(&l.unlistening, frame.TypeUnlisten, &v1.Unlisten{PortId: l.key.port, Protocol: l.key.proto, Port: l.key.num})
+	return s.farewell(&l.unlistening, l.key, frame.TypeUnlisten, &v1.Unlisten{PortId: l.key.port, Protocol: l.key.proto, Port: l.key.num})
 }
 
 // Addr is the listening address.

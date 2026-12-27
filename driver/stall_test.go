@@ -691,7 +691,6 @@ func TestSessionCloseDoesNotWaitForAStalledPeer(t *testing.T) {
 	}
 }
 
-// Only the first to find the link stalled waits to find it out.
 // A message that was written is reported written, although the link has been
 // found stalled since.
 func TestAWrittenMessageIsNotGivenUp(t *testing.T) {
@@ -728,6 +727,7 @@ func TestFlushStopsAtTheFirstStall(t *testing.T) {
 	}
 }
 
+// Only the first to find the link stalled waits to find it out.
 func TestOneWaitFindsAStalledLink(t *testing.T) {
 	stallAfter(t, 500*time.Millisecond)
 	p, s, e := newFar(t)

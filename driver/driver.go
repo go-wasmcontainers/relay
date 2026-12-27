@@ -57,6 +57,10 @@ type Session struct {
 	done      chan struct{}
 	goAway    *v1.Result
 	leaving   map[chan struct{}]bool // the messages of soon still to be written
+	owed      map[any]chan struct{}  // by name, the farewell still to be written
+
+	jobs   chan func()   // to the parked goroutine of spawn
+	parked chan struct{} // holds one while a goroutine is parked
 
 	written atomic.Uint64 // messages written, or given up by the transport
 	stuck   atomic.Uint64 // written+1 when a waiter found the link stalled
@@ -114,6 +118,7 @@ func Dial(ctx context.Context, t Transport) (_ *Session, err error) {
 	}
 	sctx, cancel := context.WithCancel(context.Background())
 	s := &Session{t: t, welcome: &w, ctx: sctx, cancel: cancel, nextID: 1, wmu: make(chan struct{}, 1),
+		jobs: make(chan func()), parked: make(chan struct{}, 1),
 		requests: map[uint32]chan frame.Frame{}, streams: map[uint32]*stream{}, listeners: map[lkey]*Listener{},
 		packets: map[lkey]*PacketConn{}, dialed: map[string][]*udpConn{}, done: make(chan struct{}), secrets: secrets}
 	go s.readLoop()
@@ -361,13 +366,18 @@ type Endpoint struct {
 	s    *Session
 	port *v1.Port
 	addr netip.Addr
+	name string // the container, as given to Attach
 
 	detaching atomic.Bool // a DETACH is waiting to be written
 }
 
 // Attach gives a container an address on the class network (the same one
-// it had, if it was attached before).
+// it had, if it was attached before). A Detach of that container still to be
+// written is waited for first, within ctx.
 func (s *Session) Attach(ctx context.Context, container string) (*Endpoint, error) {
+	if err := s.behind(ctx, container); err != nil {
+		return nil, err
+	}
 	f, err := s.request(ctx, frame.TypeAttach, &v1.Attach{Container: container})
 	if err != nil {
 		return nil, err
@@ -380,7 +390,7 @@ func (s *Session) Attach(ctx context.Context, container string) (*Endpoint, erro
 	if err != nil {
 		return nil, err
 	}
-	return &Endpoint{s: s, port: m.Port, addr: a}, nil
+	return &Endpoint{s: s, port: m.Port, addr: a, name: container}, nil
 }
 
 // Addr is the container's address.
@@ -393,7 +403,7 @@ func (e *Endpoint) Port() *v1.Port { return e.port }
 // messages of the closes made before it. It returns once that is done or, on a
 // stalled link (see stallGrace), with nil and DETACH still queued.
 func (e *Endpoint) Detach() error {
-	return e.s.farewell(&e.detaching, frame.TypeDetach, &v1.Detach{PortId: e.port.Id})
+	return e.s.farewell(&e.detaching, e.name, frame.TypeDetach, &v1.Detach{PortId: e.port.Id})
 }
 
 // Resolve looks a name up: "<container>", "<container>.<student>" or
@@ -439,6 +449,9 @@ func protoOf(network string) (v1.Protocol, error) {
 }
 
 func (e *Endpoint) listen(ctx context.Context, p v1.Protocol, port uint16) (uint32, error) {
+	if err := e.s.behind(ctx, lkey{e.port.Id, p, uint32(port)}); err != nil {
+		return 0, err
+	}
 	f, err := e.s.request(ctx, frame.TypeListen, &v1.Listen{PortId: e.port.Id, Protocol: p, Port: uint32(port)})
 	if err != nil {
 		return 0, err

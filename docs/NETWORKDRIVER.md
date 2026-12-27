@@ -101,7 +101,12 @@ Every refusal unwraps to a `syscall.Errno`, which the host function returns:
   queued, later ones return at once, and `Session.Close` ends the session,
   dropping what is still unwritten.
 - A `Detach`, and the `Close` of a listener or packet connection, is sent after
-  the closes queued before it: it never overtakes a stream's data.
+  the closes made before it: it does not overtake the data of a stream closed
+  before it.
+- An `Attach` waits, within its context, for a `Detach` of the same container
+  that is still to be written, and a `Listen` or `ListenPacket` for a `Close`
+  of the same endpoint, protocol and port: what is taken again is not removed
+  by the earlier call. Other names do not wait.
 - UDP datagrams are at most 8 KiB; a full receive queue (256 datagrams)
   drops, as a socket buffer would.
 - A reconnect of the same session (page reload) keeps every address; open

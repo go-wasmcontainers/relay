@@ -191,7 +191,7 @@ func (pc *PacketConn) Close() error {
 	s.mu.Lock()
 	delete(s.packets, pc.key)
 	s.mu.Unlock()
-	return s.farewell(&pc.unlistening, frame.TypeUnlisten, &v1.Unlisten{PortId: pc.key.port, Protocol: pc.key.proto, Port: pc.key.num})
+	return s.farewell(&pc.unlistening, pc.key, frame.TypeUnlisten, &v1.Unlisten{PortId: pc.key.port, Protocol: pc.key.proto, Port: pc.key.num})
 }
 
 func (pc *PacketConn) LocalAddr() net.Addr                { return net.UDPAddrFromAddrPort(pc.addr) }
