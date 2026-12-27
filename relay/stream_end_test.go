@@ -224,6 +224,10 @@ func TestHalfClosedStreamsAreReleased(t *testing.T) {
 			s.Close()
 		}()
 		wg.Wait()
+		if t.Failed() {
+			// Every further round would wait out the same deadline.
+			t.FailNow()
+		}
 	}
 	// Every slot is free again: both ends are on one session, so a
 	// connection takes two.

@@ -84,9 +84,13 @@ Every refusal unwraps to a `syscall.Errno`, which the host function returns:
   then gets `ECONNRESET` where a newer one gets EOF).
 - A connection to the outside (an address beyond `Welcome.network.cidr`) is
   never reset by `Close`: the gateway drops what it has not yet written outside
-  when a stream is reset. The stream ends when the outside closes, or by the
-  gateway's idle (5 min) or lifetime (1 h) limit, and counts against the stream
-  limits until then.
+  when a stream is reset. After `Close` the driver gives the gateway no further
+  credit, so the gateway reads no more from the outside than the window it has
+  left. The stream ends when the outside closes only if what the outside still
+  has to send before that is smaller than this remainder (the window less what
+  the application had not read or not yet acknowledged); otherwise it ends at
+  the gateway's idle (5 min) or lifetime (1 h) limit. It counts against the
+  stream limits until it ends.
 - `Close` returning does not mean the data has arrived. Data accepted by
   `Write` can still be lost if the session is lost, or, to the outside, if the
   outside resets or a gateway limit ends the stream first.
