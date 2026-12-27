@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+package driver
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net"
+	"net/netip"
+	"os"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"github.com/go-wasmcontainers/relay/frame"
+	v1 "github.com/go-wasmcontainers/relay/gen/relayv1"
+)
+
+// Closing, and calls with a context or a deadline, on a connection whose peer
+// has stopped reading.
+
+// promptly is well under the time a transport takes to give a write up, and
+// well over what a Close or an ended context needs.
+const promptly = 3 * time.Second
+
+// far is a relay at the other end of a Transport of the caller's own: its
+// WriteMessage pays no attention to the context. After stop, writes block
+// until resume.
+type far struct {
+	in, gone chan []byte
+
+	mu      sync.Mutex
+	got     []frame.Frame
+	stopped chan struct{} // writes wait for it to close
+	blocked int           // writes that are waiting or have waited
+	delay   time.Duration // each write takes this long
+	silent  bool          // CONNECT, ATTACH and LISTEN get no answer
+}
+
+func (p *far) ReadMessage(context.Context) ([]byte, error) {
+	select {
+	case b := <-p.in:
+		return b, nil
+	case <-p.gone:
+		return nil, io.EOF
+	}
+}
+
+func (p *far) Close(string) error {
+	close(p.gone)
+	return nil
+}
+
+func (p *far) WriteMessage(_ context.Context, msg []byte) error {
+	f, err := frame.Decode(msg)
+	if err != nil {
+		return err
+	}
+	f.Payload = slices.Clone(f.Payload)
+	p.mu.Lock()
+	stopped, delay := p.stopped, p.delay
+	if stopped != nil {
+		p.blocked++
+	}
+	p.mu.Unlock()
+	if stopped != nil {
+		<-stopped
+	}
+	time.Sleep(delay)
+	p.mu.Lock()
+	p.got = append(p.got, f)
+	silent := p.silent
+	p.mu.Unlock()
+	switch {
+	case f.Type == frame.TypeHello:
+		p.answer(frame.TypeWelcome, 0, &v1.Welcome{})
+	case silent:
+	case f.Type == frame.TypeAttach:
+		p.answer(frame.TypeAttached, f.Stream, &v1.Attached{Port: &v1.Port{Id: "p", Ip: "10.42.0.2"}})
+	case f.Type == frame.TypeListen:
+		p.answer(frame.TypeListening, f.Stream, &v1.Listening{Port: 80})
+	case f.Type == frame.TypeConnect:
+		p.answer(frame.TypeAccept, f.Stream, &v1.Accepted{SrcIp: "10.42.0.2", SrcPort: 40000})
+	}
+	return nil
+}
+
+func (p *far) answer(t frame.Type, id uint32, m proto.Message) {
+	payload, _ := proto.Marshal(m)
+	b, _ := frame.Encode(frame.Frame{Type: t, Stream: id, Payload: payload})
+	p.in <- b
+}
+
+func (p *far) stop() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.stopped = make(chan struct{})
+}
+
+func (p *far) resume() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.stopped != nil {
+		close(p.stopped)
+		p.stopped = nil
+	}
+}
+
+func (p *far) set(f func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	f()
+}
+
+// sentTypes are the types written since the session and the endpoint were set
+// up.
+func (p *far) sentTypes() (out []frame.Type) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for _, f := range p.got {
+		if f.Type != frame.TypeHello && f.Type != frame.TypeAttach {
+			out = append(out, f.Type)
+		}
+	}
+	return out
+}
+
+func (p *far) waitSent(t *testing.T, want ...frame.Type) {
+	t.Helper()
+	for until := time.Now().Add(promptly); len(p.sentTypes()) < len(want) && time.Now().Before(until); {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond) // and nothing more
+	if got := p.sentTypes(); !slices.Equal(got, want) {
+		t.Errorf("sent %v, want %v", got, want)
+	}
+}
+
+// waitBlocked waits for n writes to be stuck in the transport.
+func (p *far) waitBlocked(t *testing.T, n int) {
+	t.Helper()
+	for until := time.Now().Add(promptly); ; time.Sleep(time.Millisecond) {
+		p.mu.Lock()
+		got := p.blocked
+		p.mu.Unlock()
+		if got >= n {
+			return
+		}
+		if time.Now().After(until) {
+			t.Fatalf("%d writes blocked, want %d", got, n)
+		}
+	}
+}
+
+func newFar(t *testing.T) (*far, *Session, *Endpoint) {
+	t.Helper()
+	p := &far{in: make(chan []byte, 64), gone: make(chan []byte)}
+	s, err := Dial(context.Background(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := s.Attach(context.Background(), "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { p.resume(); _ = s.Close() })
+	return p, s, e
+}
+
+var peerAddr = netip.MustParseAddrPort("10.42.0.3:80")
+
+func dialPeer(t *testing.T, e *Endpoint) net.Conn {
+	t.Helper()
+	c, err := e.Dial(context.Background(), "tcp", peerAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// within runs f, which has to return promptly.
+func within(t *testing.T, what string, f func() error) error {
+	t.Helper()
+	ch := make(chan error, 1)
+	go func() { ch <- f() }()
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(promptly):
+		t.Fatalf("%s did not return", what)
+		return nil
+	}
+}
+
+// occupy leaves a write stuck in the transport, holding the session's turn.
+func occupy(t *testing.T, p *far, s *Session) {
+	t.Helper()
+	p.stop()
+	go func() { _ = s.Reauth("token") }()
+	p.waitBlocked(t, 1)
+}
+
+func TestStreamCloseDoesNotWaitForAStalledWrite(t *testing.T) {
+	for name, end := range map[string]func(net.Conn) error{
+		"Close":      net.Conn.Close,
+		"CloseWrite": func(c net.Conn) error { return c.(interface{ CloseWrite() error }).CloseWrite() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, _, e := newFar(t)
+			c := dialPeer(t, e)
+			p.stop()
+			wrote := make(chan error, 1)
+			go func() { _, err := c.Write([]byte("data")); wrote <- err }()
+			p.waitBlocked(t, 1)
+			if err := within(t, name, func() error { return end(c) }); err != nil {
+				t.Errorf("%s = %v", name, err)
+			}
+			p.resume()
+			if err := <-wrote; err != nil {
+				t.Errorf("Write = %v", err)
+			}
+			// What Write accepted, then CLOSE.
+			p.waitSent(t, frame.TypeConnect, frame.TypeData, frame.TypeClose)
+		})
+	}
+}
+
+func TestPortCloseDoesNotWaitForAStalledWrite(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		open func(*Endpoint) (func() error, error)
+		want []frame.Type
+	}{
+		"listener": {func(e *Endpoint) (func() error, error) {
+			l, err := e.Listen(ctx, "tcp", 80)
+			if err != nil {
+				return nil, err
+			}
+			return l.Close, nil
+		}, []frame.Type{frame.TypeListen, frame.TypeReauth, frame.TypeUnlisten}},
+		"packet listener": {func(e *Endpoint) (func() error, error) {
+			pc, err := e.ListenPacket(ctx, "udp", 80)
+			if err != nil {
+				return nil, err
+			}
+			return pc.Close, nil
+		}, []frame.Type{frame.TypeListen, frame.TypeReauth, frame.TypeUnlisten}},
+		"endpoint": {func(e *Endpoint) (func() error, error) { return e.Detach, nil },
+			[]frame.Type{frame.TypeReauth, frame.TypeDetach}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p, s, e := newFar(t)
+			end, err := c.open(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+			occupy(t, p, s)
+			if err := within(t, "Close", end); err != nil {
+				t.Errorf("Close = %v", err)
+			}
+			// Another call adds nothing while the first is still to be written.
+			if err := within(t, "a second Close", end); err != nil {
+				t.Errorf("second Close = %v", err)
+			}
+			p.resume()
+			p.waitSent(t, c.want...)
+		})
+	}
+}
+
+func dialFor(t *testing.T, e *Endpoint, d time.Duration) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+	return within(t, "Dial", func() error {
+		_, err := e.Dial(ctx, "tcp", peerAddr)
+		return err
+	})
+}
+
+func TestContextEndsAWaitForTheTurn(t *testing.T) {
+	p, s, e := newFar(t)
+	occupy(t, p, s)
+	if err := dialFor(t, e, 20*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Dial = %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := within(t, "Attach", func() error { _, err := s.Attach(ctx, "d"); return err }); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Attach = %v", err)
+	}
+	p.resume()
+	// Neither was written, so there is nothing to take back.
+	p.waitSent(t, frame.TypeReauth)
+}
+
+func TestContextEndsADialWhoseConnectIsStalled(t *testing.T) {
+	p, _, e := newFar(t)
+	p.stop()
+	if err := dialFor(t, e, 20*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Dial = %v", err)
+	}
+	p.resume()
+	p.waitSent(t, frame.TypeConnect, frame.TypeReset)
+}
+
+// The CONNECT went out and has no answer; then the peer stops reading, so that
+// the RESET cannot go out either.
+func TestContextEndsADialWhoseResetIsStalled(t *testing.T) {
+	p, s, e := newFar(t)
+	p.set(func() { p.silent = true })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dialled := make(chan error, 1)
+	go func() {
+		_, err := e.Dial(ctx, "tcp", peerAddr)
+		dialled <- err
+	}()
+	p.waitSent(t, frame.TypeConnect)
+	occupy(t, p, s)
+	cancel()
+	if err := within(t, "Dial", func() error { return <-dialled }); !errors.Is(err, context.Canceled) {
+		t.Errorf("Dial = %v", err)
+	}
+	p.resume()
+	p.waitSent(t, frame.TypeConnect, frame.TypeReauth, frame.TypeReset)
+}
+
+func TestWriteDeadlineEndsAWaitForTheTurn(t *testing.T) {
+	for name, set := range map[string]bool{"set before": true, "set while waiting": false} {
+		t.Run(name, func(t *testing.T) {
+			p, s, e := newFar(t)
+			c := dialPeer(t, e)
+			occupy(t, p, s)
+			soonAfter := func() { _ = c.SetWriteDeadline(time.Now().Add(50 * time.Millisecond)) }
+			if set {
+				soonAfter()
+			}
+			wrote := func() chan written {
+				ch := make(chan written, 1)
+				go func() {
+					n, err := c.Write([]byte("data"))
+					ch <- written{n, err}
+				}()
+				return ch
+			}
+			// One waits for the session's turn, one behind it for the stream's.
+			first := wrote()
+			time.Sleep(10 * time.Millisecond)
+			second := wrote()
+			if !set {
+				time.Sleep(10 * time.Millisecond)
+				soonAfter()
+			}
+			for _, ch := range []chan written{first, second} {
+				if r := result(t, ch); r.n != 0 || !errors.Is(r.err, os.ErrDeadlineExceeded) {
+					t.Errorf("Write = %d, %v", r.n, r.err)
+				}
+			}
+			st := c.(*stream)
+			st.mu.Lock()
+			credit := st.credit
+			st.mu.Unlock()
+			if credit != st.window {
+				t.Errorf("credit = %d of %d: nothing was sent", credit, st.window)
+			}
+			p.resume()
+			p.waitSent(t, frame.TypeConnect, frame.TypeReauth)
+		})
+	}
+}
+
+// A Transport whose WriteMessage never returns: ending the session still ends
+// every wait for a turn.
+func TestSessionCloseEndsEveryWait(t *testing.T) {
+	p, s, e := newFar(t)
+	a, b := dialPeer(t, e), dialPeer(t, e)
+	occupy(t, p, s)
+	calls := map[string]func() error{
+		"Write":  func() error { _, err := a.Write([]byte("data")); return err },
+		"second": func() error { _, err := a.Write([]byte("data")); return err },
+		"Reauth": func() error { return s.Reauth("other") },
+		"Dial":   func() error { _, err := e.Dial(context.Background(), "tcp", peerAddr); return err },
+	}
+	ended := map[string]chan error{}
+	for name, f := range calls {
+		ch := make(chan error, 1)
+		ended[name] = ch
+		go func() { ch <- f() }()
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := within(t, "stream Close", b.Close); err != nil {
+		t.Errorf("stream Close = %v", err)
+	}
+	if err := within(t, "session Close", s.Close); err != nil {
+		t.Errorf("session Close = %v", err)
+	}
+	for name, ch := range ended {
+		if err := within(t, name, func() error { return <-ch }); err == nil {
+			t.Errorf("%s = nil on an ended session", name)
+		}
+	}
+}
+
+// A peer that reads slowly, with several writers queued: Close returns before
+// the queue drains, and every accepted byte goes out before its stream's
+// CLOSE.
+func TestSlowPeerLosesNothingAtClose(t *testing.T) {
+	p, _, e := newFar(t)
+	var conns []net.Conn
+	for range 8 {
+		conns = append(conns, dialPeer(t, e))
+	}
+	p.set(func() { p.delay = 100 * time.Millisecond })
+	type total struct {
+		id uint32
+		n  int
+	}
+	totals := make(chan total, len(conns))
+	for _, c := range conns {
+		go func() {
+			n, _ := c.Write(make([]byte, 64<<10))
+			totals <- total{c.(*stream).id, n}
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	start := time.Now()
+	var closed sync.WaitGroup
+	for _, c := range conns {
+		closed.Go(func() { _ = c.Close() })
+	}
+	closed.Wait()
+	// Sixteen messages of 100 ms each are queued or about to be.
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("Close took %v", d)
+	}
+	accepted := map[uint32]int{}
+	for range conns {
+		got := <-totals
+		accepted[got.id] = got.n
+	}
+	closes := func() (n int) {
+		for _, typ := range p.sentTypes() {
+			if typ == frame.TypeClose {
+				n++
+			}
+		}
+		return n
+	}
+	for until := time.Now().Add(10 * time.Second); closes() < len(conns); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("%d CLOSEs of %d", closes(), len(conns))
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	over := map[uint32]bool{}
+	for _, f := range p.got {
+		switch f.Type {
+		case frame.TypeData:
+			if over[f.Stream] {
+				t.Errorf("stream %d: DATA after CLOSE", f.Stream)
+			}
+			accepted[f.Stream] -= len(f.Payload)
+		case frame.TypeClose:
+			over[f.Stream] = true
+		}
+	}
+	for id, n := range accepted {
+		if n != 0 {
+			t.Errorf("stream %d: %d accepted bytes not sent", id, n)
+		}
+	}
+}

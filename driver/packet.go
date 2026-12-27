@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-wasmcontainers/relay/frame"
@@ -102,6 +103,8 @@ type PacketConn struct {
 	key  lkey
 	addr netip.AddrPort
 	q    *dgramQueue
+
+	unlistening atomic.Bool // an UNLISTEN is waiting to be written
 }
 
 // ListenPacket binds a UDP port (0 picks an ephemeral one).
@@ -186,7 +189,7 @@ func (pc *PacketConn) Close() error {
 	s.mu.Lock()
 	delete(s.packets, pc.key)
 	s.mu.Unlock()
-	return s.writeMsg(frame.TypeUnlisten, 0, &v1.Unlisten{PortId: pc.key.port, Protocol: pc.key.proto, Port: pc.key.num})
+	return s.farewell(&pc.unlistening, frame.TypeUnlisten, &v1.Unlisten{PortId: pc.key.port, Protocol: pc.key.proto, Port: pc.key.num})
 }
 
 func (pc *PacketConn) LocalAddr() net.Addr                { return net.UDPAddrFromAddrPort(pc.addr) }

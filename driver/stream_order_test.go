@@ -50,7 +50,7 @@ func (w *wire) frames() []frame.Type {
 }
 
 func testStream(w *wire) *stream {
-	return newStream(&Session{t: w, ctx: context.Background()}, 1)
+	return newStream(&Session{t: w, ctx: context.Background(), wmu: make(chan struct{}, 1)}, 1)
 }
 
 type written struct {
@@ -94,12 +94,12 @@ func TestAcceptedDataGoesBeforeClose(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			w := &wire{}
 			st := testStream(w)
-			st.s.wmu.Lock() // another frame is being written
+			st.s.wmu <- struct{}{} // another frame is being written
 			done := write(st, []byte("data"))
 			for !reserved(st) {
 				runtime.Gosched()
 			}
-			st.s.wmu.Unlock()
+			<-st.s.wmu
 			if err := end(st); err != nil {
 				t.Fatal(err)
 			}

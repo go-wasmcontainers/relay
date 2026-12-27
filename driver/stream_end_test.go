@@ -77,7 +77,7 @@ func TestNoResetWithoutCause(t *testing.T) {
 func TestResetFollowsClose(t *testing.T) {
 	w := &wire{}
 	st := testStream(w)
-	st.s.wmu.Lock() // another frame is being written
+	st.s.wmu <- struct{}{} // another frame is being written
 	done := make(chan error, 1)
 	go func() { done <- st.Close() }()
 	for closed := false; !closed; runtime.Gosched() {
@@ -86,7 +86,7 @@ func TestResetFollowsClose(t *testing.T) {
 		st.mu.Unlock()
 	}
 	st.onFrame(frame.Frame{Type: frame.TypeData, Payload: []byte("late")})
-	st.s.wmu.Unlock()
+	<-st.s.wmu
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}

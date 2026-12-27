@@ -19,6 +19,7 @@ import (
 	"net"
 	"net/netip"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -43,7 +44,7 @@ type Session struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 
-	wmu sync.Mutex // serialises writes
+	wmu chan struct{} // the turn to write: see turn.go
 
 	mu        sync.Mutex
 	nextID    uint32 // odd
@@ -108,7 +109,7 @@ func Dial(ctx context.Context, t Transport) (_ *Session, err error) {
 		return nil, err
 	}
 	sctx, cancel := context.WithCancel(context.Background())
-	s := &Session{t: t, welcome: &w, ctx: sctx, cancel: cancel, nextID: 1,
+	s := &Session{t: t, welcome: &w, ctx: sctx, cancel: cancel, nextID: 1, wmu: make(chan struct{}, 1),
 		requests: map[uint32]chan frame.Frame{}, streams: map[uint32]*stream{}, listeners: map[lkey]*Listener{},
 		packets: map[lkey]*PacketConn{}, dialed: map[string][]*udpConn{}, done: make(chan struct{}), secrets: secrets}
 	go s.readLoop()
@@ -177,13 +178,10 @@ func (s *Session) write(t frame.Type, id uint32, payload []byte) error {
 	if err != nil {
 		return err
 	}
-	s.wmu.Lock()
-	defer s.wmu.Unlock()
-	if err := s.Err(); err != nil {
+	if err := s.take(nil); err != nil {
 		return err
 	}
-	// A write on a closed WebSocket reports the server's close reason.
-	return scrub.Error(s.t.WriteMessage(s.ctx, b), s.sentSecrets()...)
+	return s.put(b)
 }
 
 func (s *Session) writeMsg(t frame.Type, id uint32, m proto.Message) error {
@@ -217,7 +215,7 @@ func (s *Session) request(ctx context.Context, t frame.Type, m proto.Message) (_
 		delete(s.requests, id)
 		s.mu.Unlock()
 	}()
-	if err := s.writeMsg(t, id, m); err != nil {
+	if _, err := s.writeContext(ctx, t, id, m); err != nil {
 		return frame.Frame{}, err
 	}
 	select {
@@ -356,6 +354,8 @@ type Endpoint struct {
 	s    *Session
 	port *v1.Port
 	addr netip.Addr
+
+	detaching atomic.Bool // a DETACH is waiting to be written
 }
 
 // Attach gives a container an address on the class network (the same one
@@ -384,7 +384,7 @@ func (e *Endpoint) Port() *v1.Port { return e.port }
 
 // Detach takes the container off the network.
 func (e *Endpoint) Detach() error {
-	return e.s.writeMsg(frame.TypeDetach, 0, &v1.Detach{PortId: e.port.Id})
+	return e.s.farewell(&e.detaching, frame.TypeDetach, &v1.Detach{PortId: e.port.Id})
 }
 
 // Resolve looks a name up: "<container>", "<container>.<student>" or
