@@ -272,29 +272,37 @@ func (st *stream) Write(p []byte) (int, error) {
 // lingerTimeout, is sent RESET: the half-duplex close of RFC 1122, 4.2.2.13.
 func (st *stream) Close() error {
 	st.mu.Lock()
-	if st.closedLocal && st.closed {
+	if st.closedLocal && !st.closed {
+		// CloseWrite sends CLOSE: only the reading is left to end.
+		st.endReading()
+		st.mu.Unlock()
+		st.settle()
+		return nil
+	}
+	if st.closedLocal {
 		st.mu.Unlock()
 		return nil
 	}
-	halfClosed := st.closedLocal
-	st.closedLocal, st.closed = true, true
+	st.closedLocal = true
 	peerDone := st.peerEOF
+	st.endReading()
+	st.mu.Unlock()
+	err := st.sendClose()
+	if peerDone {
+		st.s.forget(st.id)
+	}
+	return err
+}
+
+// endReading fails every later Read and discards what was not read. st.mu held.
+func (st *stream) endReading() {
+	st.closed = true
 	if st.err == nil {
 		st.err = net.ErrClosed
 	}
 	st.lost = len(st.buf) > 0
 	st.buf = nil
 	st.wake()
-	st.mu.Unlock()
-	var err error
-	if !halfClosed {
-		err = st.sendClose()
-	}
-	if peerDone {
-		st.s.forget(st.id)
-	}
-	st.settle()
-	return err
 }
 
 // settle arranges the end of a stream that this side closed and the peer has

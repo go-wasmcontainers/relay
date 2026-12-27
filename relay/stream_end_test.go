@@ -21,8 +21,9 @@ import (
 
 type halfCloser interface{ CloseWrite() error }
 
-// pair returns a connected client and server, on two sessions.
-func pair(t *testing.T) (client, server net.Conn, bob *driver.Session) {
+// pair returns a connected client and server, on two sessions, and a way to
+// connect them again.
+func pair(t *testing.T) (client, server net.Conn, bob *driver.Session, again func() (client, server net.Conn)) {
 	t.Helper()
 	e := newEnv(t, v1.Template_TEMPLATE_NEUTRON_DEFAULT, relay.Limits{})
 	alice := e.student("Alice")
@@ -33,16 +34,20 @@ func pair(t *testing.T) (client, server net.Conn, bob *driver.Session) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err = curl.Dial(ctx(t), "tcp", netip.AddrPortFrom(srv.Addr(), 80))
-	if err != nil {
-		t.Fatal(err)
+	again = func() (client, server net.Conn) {
+		client, err := curl.Dial(ctx(t), "tcp", netip.AddrPortFrom(srv.Addr(), 80))
+		if err != nil {
+			t.Fatal(err)
+		}
+		server, err = l.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = client.SetDeadline(time.Now().Add(20 * time.Second))
+		return client, server
 	}
-	server, err = l.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = client.SetDeadline(time.Now().Add(20 * time.Second))
-	return client, server, bob
+	client, server = again()
+	return client, server, bob, again
 }
 
 // writeUntilError writes until the stream refuses.
@@ -56,30 +61,34 @@ func writeUntilError(c net.Conn) error {
 }
 
 func TestEndOfStreamSurvivesALaterReset(t *testing.T) {
-	client, server, bob := pair(t)
+	client, server, bob, again := pair(t)
+	marker, markerServer := again()
 	if _, err := io.WriteString(server, "the whole answer"); err != nil {
 		t.Fatal(err)
 	}
 	if err := server.(halfCloser).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
-	// The end of stream is at the client before the server's session goes.
-	got := make([]byte, len("the whole answer"))
-	if _, err := io.ReadFull(client, got[:1]); err != nil {
+	// Frames from one session reach the other in order: once the marker is
+	// read, so is the end of the first stream, before the server's session goes.
+	if _, err := io.WriteString(markerServer, "x"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(marker, make([]byte, 1)); err != nil {
 		t.Fatal(err)
 	}
 	bob.Close()
 	if err := writeUntilError(client); !errors.Is(err, syscall.ECONNRESET) {
 		t.Fatalf("Write: %v", err)
 	}
-	rest, err := io.ReadAll(client)
-	if err != nil || string(got[:1])+string(rest) != "the whole answer" {
-		t.Fatalf("read %q, %v", rest, err)
+	got, err := io.ReadAll(client)
+	if err != nil || string(got) != "the whole answer" {
+		t.Fatalf("read %q, %v", got, err)
 	}
 }
 
 func TestResetBeforeEndOfStreamIsAnError(t *testing.T) {
-	client, _, bob := pair(t)
+	client, _, bob, _ := pair(t)
 	bob.Close()
 	if _, err := io.ReadAll(client); !errors.Is(err, syscall.ECONNRESET) {
 		t.Fatalf("Read: %v", err)
@@ -87,7 +96,7 @@ func TestResetBeforeEndOfStreamIsAnError(t *testing.T) {
 }
 
 func TestCloseAfterCloseWriteEndsARead(t *testing.T) {
-	client, _, _ := pair(t)
+	client, _, _, _ := pair(t)
 	if err := client.(halfCloser).CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +121,7 @@ func TestCloseAfterCloseWriteEndsARead(t *testing.T) {
 func TestPeerWritingToAClosedStreamIsReset(t *testing.T) {
 	for _, when := range []string{"data after Close", "data before Close"} {
 		t.Run(when, func(t *testing.T) {
-			client, server, _ := pair(t)
+			client, server, _, _ := pair(t)
 			if _, err := io.WriteString(server, "bye"); err != nil {
 				t.Fatal(err)
 			}
