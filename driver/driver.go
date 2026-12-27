@@ -56,6 +56,8 @@ type Session struct {
 	err       error
 	done      chan struct{}
 	goAway    *v1.Result
+	leaving   int           // messages of soon still to be written
+	left      chan struct{} // closes when there are none, once asked for
 
 	smu     sync.Mutex
 	secrets []string // the tokens sent to the relay, kept out of errors
@@ -129,8 +131,10 @@ func (s *Session) Err() error {
 	return s.err
 }
 
-// Close ends the session.
+// Close ends the session. A stream or listener closed just before may still have
+// its message to write: Close lets those go out first, for flushGrace at most.
 func (s *Session) Close() error {
+	s.flush()
 	s.fail(errors.New("session closed"))
 	return nil
 }

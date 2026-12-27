@@ -577,3 +577,129 @@ func TestAPassedDeadlineCostsNothing(t *testing.T) {
 		t.Errorf("turn = %v", err)
 	}
 }
+
+// A stream whose state changes while it waits for the session's turn, here
+// because data keeps arriving on it and its write deadline keeps being put off,
+// keeps its place among the other writers.
+func TestAWakeUpDoesNotLoseThePlaceInTheQueue(t *testing.T) {
+	var wg sync.WaitGroup
+	t.Cleanup(wg.Wait)
+	p, _, e := newFar(t)
+	const writers = 9
+	conns := make([]net.Conn, writers)
+	for i := range conns {
+		conns[i] = dialPeer(t, e)
+	}
+	fed := conns[0].(*stream).id
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	p.set(func() { p.delay = time.Millisecond })
+	for _, c := range conns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if _, err := c.Write([]byte("chunk")); err != nil {
+					return
+				}
+			}
+		}()
+	}
+	data, err := frame.Encode(frame.Frame{Type: frame.TypeData, Stream: fed, Payload: []byte("in")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-tick.C:
+			}
+			_ = conns[0].SetWriteDeadline(time.Now().Add(time.Hour))
+			select {
+			case p.in <- data:
+			case <-stop:
+				return
+			}
+		}
+	}()
+	count := func(typ frame.Type) (own, others int) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		for _, f := range p.got {
+			switch {
+			case f.Type != typ:
+			case f.Stream == fed:
+				own++
+			default:
+				others++
+			}
+		}
+		return own, others
+	}
+	time.Sleep(500 * time.Millisecond)
+	// A fair share is as much as each of the others; a quarter of it will do.
+	if own, others := count(frame.TypeData); own < others/(writers-1)/4 {
+		t.Errorf("the stream receiving data sent %d chunks, the %d others %d", own, writers-1, others)
+	}
+	if err := within(t, "CloseWrite", conns[0].(*stream).CloseWrite); err != nil {
+		t.Fatal(err)
+	}
+	for until := time.Now().Add(promptly); ; time.Sleep(time.Millisecond) {
+		if sent, _ := count(frame.TypeClose); sent == 1 {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatalf("CLOSE not sent %v after CloseWrite returned", promptly)
+		}
+	}
+}
+
+// A connection closed just before its session, on a link slower than
+// closeGrace, still gets its CLOSE out.
+func TestSessionCloseLetsAPendingCloseGoOut(t *testing.T) {
+	p, s, e := newFar(t)
+	c := dialPeer(t, e)
+	p.set(func() { p.delay = closeGrace + 150*time.Millisecond })
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := within(t, "Session.Close", s.Close); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := p.sentTypes(), []frame.Type{frame.TypeConnect, frame.TypeClose}; !slices.Equal(got, want) {
+		t.Errorf("sent %v by the time Session.Close returned, want %v", got, want)
+	}
+}
+
+// On a peer that stopped reading, Session.Close gives the pending close up after
+// flushGrace, and at once if the session fails meanwhile.
+func TestSessionCloseDoesNotWaitForAStalledPeer(t *testing.T) {
+	for name, fails := range map[string]bool{"stalled": false, "stalled, then lost": true} {
+		t.Run(name, func(t *testing.T) {
+			if fails {
+				was := flushGrace
+				flushGrace = time.Hour
+				t.Cleanup(func() { flushGrace = was })
+			}
+			p, s, e := newFar(t)
+			c := dialPeer(t, e)
+			p.stop()
+			if err := c.Close(); err != nil {
+				t.Fatal(err)
+			}
+			p.waitBlocked(t, 1)
+			if fails {
+				time.AfterFunc(100*time.Millisecond, func() { close(p.in) })
+			}
+			if err := within(t, "Session.Close", s.Close); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}

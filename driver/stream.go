@@ -49,6 +49,12 @@ type stream struct {
 	err         error
 	rdl, wdl    time.Time
 
+	// What may end a wait for a turn to write (see turn).
+	ended   chan struct{} // closes when the stream ends, once asked for
+	waiting int           // how many are in such a wait
+	expired chan struct{} // closes at wdl, while any are
+	wtimer  *time.Timer
+
 	// How a closed stream ends while the peer's side is still open (see
 	// settle).
 	closed    bool // Close: nothing more is read here
@@ -74,6 +80,10 @@ func newStream(s *Session, id uint32) *stream {
 func (st *stream) wake() {
 	close(st.notify)
 	st.notify = make(chan struct{})
+	if st.ended != nil && (st.err != nil || st.closedLocal) {
+		close(st.ended)
+		st.ended = nil
+	}
 }
 
 func (st *stream) onFrame(f frame.Frame) {
@@ -265,8 +275,8 @@ func (st *stream) Write(p []byte) (int, error) {
 		b, err := frame.Encode(frame.Frame{Type: frame.TypeData, Stream: st.id, Payload: chunk})
 		st.mu.Lock()
 		// The chunk is ours to send even if Close comes now: it waits for it.
-		for took = false; err == nil && !took; {
-			took, err = st.turn(st.s.wmu)
+		if err == nil {
+			_, err = st.turn(st.s.wmu)
 		}
 		if err != nil {
 			st.credit += n // nothing was sent
@@ -313,7 +323,7 @@ func (st *stream) Close() error {
 
 // closeWith sends CLOSE, without keeping the caller longer than closeGrace.
 func (st *stream) closeWith(peerDone bool) error {
-	return soon(func() error {
+	return st.s.soon(func() error {
 		err := st.sendClose()
 		if peerDone {
 			st.s.forget(st.id)
@@ -429,6 +439,7 @@ func (st *stream) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(st.remo
 func (st *stream) SetDeadline(t time.Time) error {
 	st.mu.Lock()
 	st.rdl, st.wdl = t, t
+	st.arm()
 	st.wake()
 	st.mu.Unlock()
 	return nil
@@ -445,6 +456,7 @@ func (st *stream) SetReadDeadline(t time.Time) error {
 func (st *stream) SetWriteDeadline(t time.Time) error {
 	st.mu.Lock()
 	st.wdl = t
+	st.arm()
 	st.wake()
 	st.mu.Unlock()
 	return nil

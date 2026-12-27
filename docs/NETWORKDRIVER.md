@@ -94,6 +94,9 @@ Every refusal unwraps to a `syscall.Errno`, which the host function returns:
 - `Close` returning does not mean the data has arrived. Data accepted by
   `Write` can still be lost if the session is lost, or, to the outside, if the
   outside resets or a gateway limit ends the stream first.
+- A `Close` whose message cannot be written within 250 ms returns, and the
+  message goes out in its turn. `Session.Close` first waits up to 1 s for such
+  messages, then ends the session and drops those still unwritten.
 - UDP datagrams are at most 8 KiB; a full receive queue (256 datagrams)
   drops, as a socket buffer would.
 - A reconnect of the same session (page reload) keeps every address; open

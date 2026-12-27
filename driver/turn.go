@@ -101,11 +101,51 @@ func (s *Session) reset(id uint32) {
 	go s.write(frame.TypeReset, id, nil)
 }
 
+// flushGrace is how long Session.Close waits for the messages that other Closes
+// left to be written. A peer that reads slowly gets them; one that stopped
+// reading holds the session's end up no longer than this.
+var flushGrace = time.Second
+
+// flush waits until no message of soon is left to write, the session has ended,
+// or flushGrace has passed.
+func (s *Session) flush() {
+	s.mu.Lock()
+	if s.leaving == 0 {
+		s.mu.Unlock()
+		return
+	}
+	if s.left == nil {
+		s.left = make(chan struct{})
+	}
+	left := s.left
+	s.mu.Unlock()
+	t := time.NewTimer(flushGrace)
+	defer t.Stop()
+	select {
+	case <-left:
+	case <-s.done:
+	case <-t.C:
+	}
+}
+
 // soon runs send and returns its error, or nil once closeGrace has passed,
 // leaving send to finish.
-func soon(send func() error) error {
+func (s *Session) soon(send func() error) error {
+	s.mu.Lock()
+	s.leaving++
+	s.mu.Unlock()
 	sent := make(chan error, 1)
-	go func() { sent <- send() }()
+	go func() {
+		err := send()
+		s.mu.Lock()
+		s.leaving--
+		if s.leaving == 0 && s.left != nil {
+			close(s.left)
+			s.left = nil
+		}
+		s.mu.Unlock()
+		sent <- err
+	}()
 	t := time.NewTimer(closeGrace)
 	defer t.Stop()
 	select {
@@ -123,42 +163,91 @@ func (s *Session) farewell(pending *atomic.Bool, t frame.Type, m proto.Message) 
 	if !pending.CompareAndSwap(false, true) {
 		return nil
 	}
-	return soon(func() error {
+	return s.soon(func() error {
 		defer pending.Store(false)
 		return s.writeMsg(t, 0, m)
 	})
 }
 
-// turn takes t for a write on the stream. It gives up when the stream's state
-// changes (took is then false: look again), when the write deadline passes, or
-// when the session ends. st.mu held on entry and exit.
+// turn takes t for a write on the stream. It gives up when the write deadline
+// passes, when the session ends and, while the stream's own turn is waited for,
+// when the stream ends (took is then false: look again). No other change of the
+// stream ends the wait, so none costs it its place among those waiting. st.mu
+// held on entry and exit.
 func (st *stream) turn(t chan struct{}) (took bool, err error) {
 	select {
 	case t <- struct{}{}:
 		return true, nil
 	default:
 	}
-	changed, deadline := st.notify, st.wdl
-	st.mu.Unlock()
-	defer st.mu.Lock()
-	var expired <-chan time.Time
+	deadline := st.wdl
 	if !deadline.IsZero() {
 		d := time.Until(deadline)
 		if d <= 0 {
 			return false, os.ErrDeadlineExceeded
 		}
-		timer := time.NewTimer(d)
-		defer timer.Stop()
-		expired = timer.C
 	}
+	// A chunk that has the stream's turn is sent even if Close comes now.
+	var ended <-chan struct{}
+	if t == st.sending {
+		if st.ended == nil {
+			st.ended = make(chan struct{})
+		}
+		ended = st.ended
+	}
+	st.waiting++
+	st.arm()
+	expired := st.expired
+	defer func() {
+		st.waiting--
+		if st.waiting == 0 {
+			st.disarm()
+		}
+	}()
+	st.mu.Unlock()
+	defer st.mu.Lock()
 	select {
 	case t <- struct{}{}:
 		return true, nil
-	case <-changed:
+	case <-ended:
 		return false, nil
 	case <-expired:
 		return false, os.ErrDeadlineExceeded
 	case <-st.s.done:
 		return false, st.s.Err()
+	}
+}
+
+// arm has expired close at the write deadline, for those waiting in turn. A
+// channel that has not closed is kept: a new deadline does not cost them their
+// place. st.mu held.
+func (st *stream) arm() {
+	st.disarm()
+	if st.expired == nil || fired(st.expired) {
+		st.expired = make(chan struct{})
+	}
+	if st.waiting == 0 || st.wdl.IsZero() {
+		return
+	}
+	ch := st.expired
+	st.wtimer = time.AfterFunc(time.Until(st.wdl), func() { close(ch) })
+}
+
+// disarm stops the deadline's timer. One that has fired is let finish, so that
+// expired is seen to be closed. st.mu held.
+func (st *stream) disarm() {
+	if st.wtimer != nil && !st.wtimer.Stop() {
+		<-st.expired
+	}
+	st.wtimer = nil
+}
+
+// fired reports whether ch, which is never sent on, is closed.
+func fired(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
 	}
 }
