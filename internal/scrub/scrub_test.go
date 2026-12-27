@@ -33,10 +33,19 @@ func TestString(t *testing.T) {
 	}
 }
 
-func TestError(t *testing.T) {
-	if Error(nil, "token") != nil {
-		t.Error("nil did not stay nil")
+// Every return path of a dial goes through Error, success included.
+func TestErrorOfNil(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("Error(nil) panicked: %v", r)
+		}
+	}()
+	if err := Error(nil, "token"); err != nil {
+		t.Errorf("Error(nil) = %v", err)
 	}
+}
+
+func TestError(t *testing.T) {
 	same := fmt.Errorf("nothing to hide: %w", io.EOF)
 	if Error(same, "token") != same {
 		t.Error("an error with nothing to remove was replaced")
