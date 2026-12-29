@@ -1,13 +1,13 @@
 module github.com/go-wasmcontainers/relay
 
-go 1.27.4
+go 1.27.5
 
 require (
 	connectrpc.com/connect/v2 v2.1.0
 	connectrpc.com/cors v0.1.0
 	github.com/coder/websocket v1.8.17
-	github.com/go-authn/oidc v0.13.1
-	github.com/go-authn/servercert v0.7.1
+	github.com/go-authn/oidc v0.13.2
+	github.com/go-authn/servercert v0.7.2
 	github.com/spf13/cobra v1.10.2
 	google.golang.org/protobuf v1.36.12
 )
