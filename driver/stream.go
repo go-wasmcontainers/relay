@@ -531,8 +531,12 @@ func (e *Endpoint) Listen(ctx context.Context, network string, port uint16) (*Li
 	l := &Listener{e: e, key: lkey{e.port.Id, p, n}, addr: netip.AddrPortFrom(e.addr, uint16(n)),
 		queue: make(chan *stream, 64), done: make(chan struct{})}
 	e.s.mu.Lock()
+	defer e.s.mu.Unlock()
+	// The session may have ended since the relay answered.
+	if e.s.err != nil {
+		return nil, e.s.err
+	}
 	e.s.listeners[l.key] = l
-	e.s.mu.Unlock()
 	return l, nil
 }
 

@@ -155,11 +155,16 @@ func (s *Session) fail(err error) {
 		return
 	}
 	s.err = err
+	// Take each collection and leave an empty one behind: what is closed
+	// below is then this goroutine's alone, whatever Close calls run.
 	streams := s.streams
 	s.streams = map[uint32]*stream{}
 	ls := s.listeners
+	s.listeners = map[lkey]*Listener{}
 	ps := s.packets
+	s.packets = map[lkey]*PacketConn{}
 	dl := s.dialed
+	s.dialed = map[string][]*udpConn{}
 	for _, ch := range s.requests {
 		close(ch)
 	}
@@ -325,6 +330,9 @@ func (s *Session) dispatch(f frame.Frame) {
 	case frame.TypeAttached, frame.TypeListening, frame.TypeResolved, frame.TypeResult:
 		s.mu.Lock()
 		ch := s.requests[f.Stream]
+		// Once out of the map the channel is this goroutine's: fail cannot
+		// close it, and only one answer is ever sent on it.
+		delete(s.requests, f.Stream)
 		s.mu.Unlock()
 		if ch != nil {
 			ch <- f
