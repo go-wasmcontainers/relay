@@ -200,17 +200,8 @@ func TestNothingOpensOnAnEndedSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Close()
-	c, err := e.Dial(ctx, "udp", peer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// A deadline, so that a socket left open fails the test instead of
-	// hanging it.
-	c.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := c.Read(make([]byte, 1)); !errors.Is(err, net.ErrClosed) {
-		t.Errorf("read on a socket dialed after the end: %v", err)
-	}
-	if _, err := c.Write([]byte("x")); err == nil || err.Error() != s.Err().Error() {
-		t.Errorf("write on it: %v; want the session's error %v", err, s.Err())
+	var c net.Conn
+	if c, err = e.Dial(ctx, "udp", peer); c != nil || err == nil || err != s.Err() {
+		t.Errorf("udp dial: %v, %v; want the session's error %v", c, err, s.Err())
 	}
 }

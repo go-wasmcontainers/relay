@@ -473,7 +473,11 @@ func (e *Endpoint) Dial(ctx context.Context, network string, addr netip.AddrPort
 		return nil, err
 	}
 	if p == v1.Protocol_PROTOCOL_UDP {
-		return e.dialUDP(addr), nil
+		u, err := e.dialUDP(addr)
+		if err != nil {
+			return nil, err
+		}
+		return u, nil
 	}
 	s := e.s
 	s.mu.Lock()
