@@ -213,15 +213,18 @@ type udpConn struct {
 	q      *dgramQueue
 }
 
-func (e *Endpoint) dialUDP(to netip.AddrPort) (*udpConn, error) {
+// dialUDP on a session that has ended returns a socket already closed, as the
+// ones opened before the end now are.
+func (e *Endpoint) dialUDP(to netip.AddrPort) *udpConn {
 	u := &udpConn{e: e, remote: to, q: newDgramQueue()}
 	e.s.mu.Lock()
 	defer e.s.mu.Unlock()
 	if e.s.err != nil {
-		return nil, e.s.err
+		u.closeLocal()
+		return u
 	}
 	e.s.dialed[e.port.Id] = append(e.s.dialed[e.port.Id], u)
-	return u, nil
+	return u
 }
 
 func (u *udpConn) Read(p []byte) (int, error) {
