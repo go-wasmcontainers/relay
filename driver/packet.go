@@ -193,6 +193,11 @@ func (pc *PacketConn) Close() error {
 	pc.q.close()
 	s := pc.e.s
 	s.mu.Lock()
+	if cur, ok := s.packets[pc.key]; ok && cur != pc {
+		// Bound again, after a Detach: see Listener.Close.
+		s.mu.Unlock()
+		return nil
+	}
 	delete(s.packets, pc.key)
 	s.mu.Unlock()
 	return s.farewell(&pc.unlistening, pc.key, frame.TypeUnlisten, &v1.Unlisten{PortId: pc.key.port, Protocol: pc.key.proto, Port: pc.key.num})

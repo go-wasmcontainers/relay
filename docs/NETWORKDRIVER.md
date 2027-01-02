@@ -63,10 +63,14 @@ Every refusal unwraps to a `syscall.Errno`, which the host function returns:
 | --- | --- |
 | no listener, or the firewall said no | `ECONNREFUSED` |
 | no container has the address | `EHOSTUNREACH` |
-| the peer went away, the rule was removed, the session ended | `ECONNRESET` |
+| the peer went away, the rule was removed | `ECONNRESET` |
 | port already bound | `EADDRINUSE` |
 | a quota or a rate limit | `ENOBUFS` |
 | a name that does not resolve | `*net.DNSError` with `IsNotFound` (`EAI_NONAME`) |
+
+When the session ends, a stream that is still open fails with `ECONNRESET`. A
+call made on an ended session (`Attach`, TCP `Dial`, `Listen`, `Accept`)
+returns `Session.Err()`, why it ended, which need not unwrap to an errno.
 
 ### Behaviour the engine relies on
 

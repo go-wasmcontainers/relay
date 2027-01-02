@@ -93,17 +93,25 @@ func (st *stream) onFrame(f frame.Frame) {
 		if proto.Unmarshal(f.Payload, &m) == nil {
 			if a, err := netip.ParseAddr(m.SrcIp); err == nil {
 				st.mu.Lock()
-				st.local = netip.AddrPortFrom(a, uint16(m.SrcPort))
+				// Set once: LocalAddr reads it without the lock.
+				if !st.local.IsValid() {
+					st.local = netip.AddrPortFrom(a, uint16(m.SrcPort))
+				}
 				st.mu.Unlock()
 			}
 		}
-		st.accepted <- nil
+		// One outcome is kept. The read loop never waits for another: the
+		// stream may have been reset meanwhile, or the ACCEPT be a repeat.
+		select {
+		case st.accepted <- nil:
+		default:
+		}
 	case frame.TypeRefuse:
 		var r v1.Result
 		_ = proto.Unmarshal(f.Payload, &r)
 		r.Message = scrub.String(r.Message, st.s.sentSecrets()...)
 		err := resultError(&r)
-		st.s.forget(st.id)
+		st.forget()
 		select {
 		case st.accepted <- err:
 		default:
@@ -136,14 +144,14 @@ func (st *stream) onFrame(f frame.Frame) {
 		done := st.closedLocal
 		st.mu.Unlock()
 		if done {
-			st.s.forget(st.id)
+			st.forget()
 		}
 	case frame.TypeReset:
 		st.mu.Lock()
 		st.over = true
 		st.stopLinger()
 		st.mu.Unlock()
-		st.s.forget(st.id)
+		st.forget()
 		st.reset(syscall.ECONNRESET)
 	}
 }
@@ -165,9 +173,21 @@ func (st *stream) reset(errno syscall.Errno) {
 	}
 }
 
+// forget drops the entry for id, for the paths that have just made it.
 func (s *Session) forget(id uint32) {
 	s.mu.Lock()
 	delete(s.streams, id)
+	s.mu.Unlock()
+}
+
+// forget drops st from the streams, for the paths that run later. A later
+// stream may hold its id: that one stays.
+func (st *stream) forget() {
+	s := st.s
+	s.mu.Lock()
+	if s.streams[st.id] == st {
+		delete(s.streams, st.id)
+	}
 	s.mu.Unlock()
 }
 
@@ -329,7 +349,7 @@ func (st *stream) closeWith(peerDone bool) error {
 	return st.s.soon(func() error {
 		err := st.sendClose()
 		if peerDone {
-			st.s.forget(st.id)
+			st.forget()
 		}
 		return err
 	})
@@ -378,7 +398,7 @@ func (st *stream) abandon() {
 	if done {
 		return
 	}
-	st.s.forget(st.id)
+	st.forget()
 	_ = st.s.write(frame.TypeReset, st.id, nil)
 }
 
@@ -466,7 +486,7 @@ func (st *stream) SetWriteDeadline(t time.Time) error {
 }
 
 // Dial connects to addr ("tcp") or returns a connected datagram socket
-// ("udp").
+// ("udp"). On an ended session, "udp" returns a closed socket and a nil error.
 func (e *Endpoint) Dial(ctx context.Context, network string, addr netip.AddrPort) (net.Conn, error) {
 	p, err := protoOf(network)
 	if err != nil {
@@ -498,7 +518,7 @@ func (e *Endpoint) Dial(ctx context.Context, network string, addr netip.AddrPort
 		}
 		return st, nil
 	case <-ctx.Done():
-		s.forget(id)
+		st.forget()
 		s.reset(id)
 		return nil, ctx.Err()
 	case <-s.done:
@@ -541,6 +561,12 @@ func (e *Endpoint) Listen(ctx context.Context, network string, port uint16) (*Li
 }
 
 func (s *Session) incoming(id uint32, m *v1.Incoming) {
+	// The relay's ids are even: an odd one is a stream of this side, and a
+	// frame out of place ends the session.
+	if frame.ClientStream(id) {
+		s.fail(errors.New("relay: incoming connection on a client stream id"))
+		return
+	}
 	s.mu.Lock()
 	l := s.listeners[lkey{m.PortId, v1.Protocol_PROTOCOL_TCP, m.ListenPort}]
 	if l == nil {
@@ -592,6 +618,12 @@ func (l *Listener) Close() error {
 	l.closeLocal()
 	s := l.e.s
 	s.mu.Lock()
+	if cur, ok := s.listeners[l.key]; ok && cur != l {
+		// The port was listened on again, after a Detach: it is not this
+		// listener's to close, here or at the relay.
+		s.mu.Unlock()
+		return nil
+	}
 	delete(s.listeners, l.key)
 	s.mu.Unlock()
 	return s.farewell(&l.unlistening, l.key, frame.TypeUnlisten, &v1.Unlisten{PortId: l.key.port, Protocol: l.key.proto, Port: l.key.num})
