@@ -76,7 +76,37 @@ Every refusal unwraps to a `syscall.Errno`, which the host function returns:
 - Streams are flow-controlled end to end (64 KiB window per direction): a
   container that stops reading slows its peer, it does not fill memory.
 - `Close` on a stream sends a close (the peer reads EOF); `CloseWrite`
-  half-closes.
+  half-closes. Once the peer's end of stream has arrived, `Read` returns what
+  is left and then EOF, even if the stream is reset afterwards.
+- After `Close`, a peer in the class network that still sends, or does not end
+  its side within a minute, is reset (RFC 1122, 4.2.2.13): its writes fail with
+  `ECONNRESET`. It still reads everything sent before `Close` (a v0.4.10 driver
+  then gets `ECONNRESET` where a newer one gets EOF).
+- A connection to the outside (an address beyond `Welcome.network.cidr`) is
+  never reset by `Close`: the gateway drops what it has not yet written outside
+  when a stream is reset. After `Close` the driver gives the gateway no further
+  credit, so the gateway reads no more from the outside than the window it has
+  left. The stream ends when the outside closes only if what the outside still
+  has to send before that is smaller than this remainder (the window less what
+  the application had not read or not yet acknowledged); otherwise it ends at
+  the gateway's idle (5 min) or lifetime (1 h) limit. It counts against the
+  stream limits until it ends.
+- `Close` returning does not mean the data has arrived. Data accepted by
+  `Write` can still be lost if the session is lost, or, to the outside, if the
+  outside resets or a gateway limit ends the stream first.
+- `Close`, `Detach` and `Session.Close` wait for their messages to be written
+  for as long as messages are being written, so a slow link delays them and
+  loses nothing. Once none has been written for 2 to 4 seconds, the link is
+  taken as stalled: a `Close` or `Detach` returns nil with its message still
+  queued, later ones return at once, and `Session.Close` ends the session,
+  dropping what is still unwritten.
+- A `Detach`, and the `Close` of a listener or packet connection, is sent after
+  the closes made before it: it does not overtake the data of a stream closed
+  before it.
+- An `Attach` waits, within its context, for a `Detach` of the same container
+  that is still to be written, and a `Listen` or `ListenPacket` for a `Close`
+  of the same endpoint, protocol and port: what is taken again is not removed
+  by the earlier call. Other names do not wait.
 - UDP datagrams are at most 8 KiB; a full receive queue (256 datagrams)
   drops, as a socket buffer would.
 - A reconnect of the same session (page reload) keeps every address; open
